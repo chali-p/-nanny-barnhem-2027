@@ -1,0 +1,6 @@
+{
+  "name": "Barnhem Nanny 2027",
+  "description": "ระบบลงเวลาทำงานและสรุปวันลาพี่เลี้ยง ประจำปี 2027 พร้อมโควตาวันหยุด 25 วัน/ปี และตารางไนท์วอช",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
