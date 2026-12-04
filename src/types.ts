@@ -33,6 +33,8 @@ export interface StaffMember {
   name: string;
   shortName: string;
   engName: string;
+  position?: string;
+  positionEn?: string;
   offDayName: string;
   offDayIndex: number;
   defaultQuota: number;
@@ -63,6 +65,10 @@ export interface CheckInRecord {
   shift_code: ShiftCode;
   checkin_time: string;
   status: 'ON_TIME' | 'LATE';
+  early_checkin_approved?: boolean;
+  checkout_time?: string;
+  checkout_type?: 'REGULAR' | 'EARLY_APPROVED';
+  checkout_note?: string;
 }
 
 export interface LeaveRecord {
@@ -114,6 +120,7 @@ export interface AppDataState {
   leaveRequests?: LeaveRequest[];
   staffMembers?: StaffMember[];
   policyBanner?: PolicyBannerContent;
+  dailyEarlyCodes?: Record<string, string>;
 }
 
 export interface AppConfig {

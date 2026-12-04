@@ -16,6 +16,7 @@ import type {
   AppDataState,
   AppLanguage,
   EditableLeaveCategory,
+  LeaveRequest,
   PolicyBannerContent,
   ShiftDefinition,
   StaffEvaluation,
@@ -57,6 +58,16 @@ export function getStaffShortDisplayName(
     return clean || staff.shortName;
   }
   return staff.shortName;
+}
+
+export function getStaffPositionLabel(
+  staff: StaffMember,
+  lang: AppLanguage = 'th'
+): string {
+  if (lang === 'en') {
+    return staff.positionEn?.trim() || staff.position?.trim() || 'Nanny';
+  }
+  return staff.position?.trim() || staff.positionEn?.trim() || 'พี่เลี้ยงเด็ก';
 }
 
 export function getDayNameByLang(
@@ -103,6 +114,145 @@ export function getRealCurrentTimeStr(): string {
 export function timeToMinutes(timeStr: string): number {
   const [h, m] = timeStr.split(':').map(Number);
   return h * 60 + m;
+}
+
+export function minutesToTimeStr(totalMinutes: number): string {
+  const normalized = ((totalMinutes % 1440) + 1440) % 1440;
+  const h = String(Math.floor(normalized / 60)).padStart(2, '0');
+  const m = String(normalized % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+export function getCheckoutAvailability(
+  checkInTime: string,
+  currentTime: string
+): {
+  targetTime: string;
+  elapsedMinutes: number;
+  remainingMinutes: number;
+  canRegularCheckout: boolean;
+  wrapsMidnight: boolean;
+} {
+  const checkInMins = timeToMinutes(checkInTime || '00:00');
+  const nowMins = timeToMinutes(currentTime || '00:00');
+  const targetTotalMins = checkInMins + 8 * 60;
+  const wrapsMidnight = targetTotalMins >= 1440;
+  const targetTime = minutesToTimeStr(targetTotalMins);
+
+  let elapsedMinutes = nowMins - checkInMins;
+  if (wrapsMidnight && nowMins < checkInMins) {
+    elapsedMinutes = nowMins + 1440 - checkInMins;
+  }
+  elapsedMinutes = Math.max(0, elapsedMinutes);
+  const remainingMinutes = Math.max(0, 8 * 60 - elapsedMinutes);
+
+  return {
+    targetTime,
+    elapsedMinutes,
+    remainingMinutes,
+    canRegularCheckout: remainingMinutes === 0,
+    wrapsMidnight,
+  };
+}
+
+export function getCheckInWindowStatus(
+  shiftStart: string | null,
+  currentTime: string
+): {
+  isOpen: boolean;
+  opensAt: string | null;
+  minutesUntilOpen: number;
+} {
+  if (!shiftStart) {
+    return { isOpen: false, opensAt: null, minutesUntilOpen: 0 };
+  }
+  const startMins = timeToMinutes(shiftStart);
+  const openMins = startMins - 15;
+  const nowMins = timeToMinutes(currentTime || '00:00');
+  const opensAt = minutesToTimeStr(openMins);
+  const minutesUntilOpen = Math.max(0, openMins - nowMins);
+  return {
+    isOpen: nowMins >= openMins,
+    opensAt,
+    minutesUntilOpen,
+  };
+}
+
+export function getCheckoutOvertimeStatus(
+  shiftEnd: string | null,
+  checkInTime: string,
+  currentTime: string
+): {
+  shiftEndTime: string | null;
+  overtimeThresholdTime: string | null;
+  minutesPastShiftEnd: number;
+  isOverOneHourPastShiftEnd: boolean;
+} {
+  if (!shiftEnd) {
+    return {
+      shiftEndTime: null,
+      overtimeThresholdTime: null,
+      minutesPastShiftEnd: 0,
+      isOverOneHourPastShiftEnd: false,
+    };
+  }
+  const checkInMins = timeToMinutes(checkInTime || '00:00');
+  const shiftEndMins = timeToMinutes(shiftEnd);
+  const nowMins = timeToMinutes(currentTime || '00:00');
+  const adjustedNowMins = nowMins < checkInMins ? nowMins + 1440 : nowMins;
+  const adjustedShiftEndMins =
+    shiftEndMins < checkInMins - 120 ? shiftEndMins + 1440 : shiftEndMins;
+  const minutesPastShiftEnd = Math.max(0, adjustedNowMins - adjustedShiftEndMins);
+
+  return {
+    shiftEndTime: shiftEnd,
+    overtimeThresholdTime: minutesToTimeStr(shiftEndMins + 60),
+    minutesPastShiftEnd,
+    isOverOneHourPastShiftEnd: minutesPastShiftEnd > 60,
+  };
+}
+
+export function formatDurationMinutes(
+  mins: number,
+  lang: AppLanguage = 'th'
+): string {
+  const safe = Math.max(0, Math.round(mins));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (lang === 'en') {
+    if (h > 0 && m > 0) return `${h}h ${m}m`;
+    if (h > 0) return `${h}h`;
+    return `${m}m`;
+  }
+  if (h > 0 && m > 0) return `${h} ชม. ${m} นาที`;
+  if (h > 0) return `${h} ชม.`;
+  return `${m} นาที`;
+}
+
+export function getDailyEarlyLeaveCode(
+  dateStr: string,
+  data?: AppDataState
+): string {
+  const override = data?.dailyEarlyCodes?.[dateStr];
+  if (override && /^\d{4,6}$/.test(override)) {
+    return override;
+  }
+  const clean = (dateStr || '2027-01-01').replace(/-/g, '');
+  let hash = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const codeNum = (Math.abs(hash) % 9000) + 1000;
+  return String(codeNum);
+}
+
+export function generateRandomDailyCode(excludeCode?: string): string {
+  let next = String(Math.floor(1000 + Math.random() * 9000));
+  if (excludeCode && next === excludeCode) {
+    next = String(((Number(next) + 137) % 9000) + 1000);
+  }
+  return next;
 }
 
 export function getDayOfWeek(dateStr: string): number {
@@ -457,6 +607,248 @@ export function getStaffQuotaSummary(
   };
 }
 
+export function findMatchingLeaveRequest(
+  data: AppDataState,
+  staffId: StaffId,
+  dateStr: string
+): LeaveRequest | undefined {
+  const requests = data.leaveRequests || [];
+  return (
+    requests.find(
+      (r) =>
+        r.staff_id === staffId &&
+        r.status === 'APPROVED' &&
+        r.start_date <= dateStr &&
+        dateStr <= r.end_date
+    ) ||
+    requests.find(
+      (r) =>
+        r.staff_id === staffId &&
+        r.status === 'PENDING' &&
+        r.start_date <= dateStr &&
+        dateStr <= r.end_date
+    )
+  );
+}
+
+export function getLeaveNoticeDaysForDate(
+  data: AppDataState,
+  staffId: StaffId,
+  dateStr: string,
+  fallbackDate?: string
+): { request: LeaveRequest; noticeDays: number; submittedDate: string } | null {
+  const req = findMatchingLeaveRequest(data, staffId, dateStr);
+  if (!req) return null;
+  const submittedDate =
+    extractDateStrFromTimestamp(req.created_at) ||
+    fallbackDate ||
+    req.start_date;
+  return {
+    request: req,
+    noticeDays: getDaysBetween(submittedDate, req.start_date),
+    submittedDate,
+  };
+}
+
+export interface AttendanceAndLeaveRow {
+  id: string;
+  dateStr: string;
+  dayIdx: number;
+  staffId: StaffId;
+  staffName: string;
+  staffShortName: string;
+  staffEngName: string;
+  staffAvatarBgClass: string;
+  staffPosition: string;
+  shiftLabel: string;
+  kind: 'ATTENDANCE' | 'LEAVE_APPROVED' | 'LEAVE_LOG' | 'LEAVE_PENDING';
+  checkinTime: string | null;
+  checkinStatus: 'ON_TIME' | 'LATE' | null;
+  earlyCheckinApproved: boolean;
+  checkoutTime: string | null;
+  checkoutType: 'REGULAR' | 'EARLY_APPROVED' | null;
+  checkoutNote: string | null;
+  leaveTypeLabel: string | null;
+  deductQuota: boolean;
+  noticeDays: number | null;
+  noticeSubmittedDate: string | null;
+  note: string;
+}
+
+export function buildAttendanceAndLeaveRows(
+  data: AppDataState,
+  effectiveDate: string,
+  lang: AppLanguage = 'th',
+  options?: {
+    monthPrefix?: string;
+    staffId?: 'ALL' | StaffId;
+    recordType?: 'ALL' | 'ATTENDANCE' | 'LEAVE';
+    sortOrder?: 'ASC' | 'DESC';
+  }
+): AttendanceAndLeaveRow[] {
+  const activeList = getActiveStaffList(data);
+  const rows: AttendanceAndLeaveRow[] = [];
+
+  // 1. Attendance Check-In / Check-Out records
+  Object.values(data.checkIns || {}).forEach((rec) => {
+    const staff = activeList.find((s) => s.id === rec.staff_id);
+    const dayIdx = getDayOfWeek(rec.work_date);
+    rows.push({
+      id: `att_${rec.id}`,
+      dateStr: rec.work_date,
+      dayIdx,
+      staffId: rec.staff_id,
+      staffName: staff ? getStaffDisplayName(staff, lang) : rec.staff_id,
+      staffShortName: staff ? getStaffShortDisplayName(staff, lang) : rec.staff_id,
+      staffEngName: staff?.engName || rec.staff_id,
+      staffAvatarBgClass: staff?.avatarBgClass || 'bg-slate-600',
+      staffPosition: staff ? getStaffPositionLabel(staff, lang) : '',
+      shiftLabel: getShiftLabel(rec.shift_code, lang),
+      kind: 'ATTENDANCE',
+      checkinTime: rec.checkin_time,
+      checkinStatus: rec.status,
+      earlyCheckinApproved: Boolean(rec.early_checkin_approved),
+      checkoutTime: rec.checkout_time || null,
+      checkoutType: rec.checkout_type || null,
+      checkoutNote: rec.checkout_note || null,
+      leaveTypeLabel: null,
+      deductQuota: false,
+      noticeDays: null,
+      noticeSubmittedDate: null,
+      note: rec.checkout_note || '',
+    });
+  });
+
+  const loggedKeySet = new Set<string>();
+
+  // 2. Logged Leave records (adminLogs)
+  (data.adminLogs || []).forEach((log) => {
+    const key = `${log.work_date}_${log.staff_id}`;
+    loggedKeySet.add(key);
+    const staff = activeList.find((s) => s.id === log.staff_id);
+    const dayIdx = getDayOfWeek(log.work_date);
+    const lType = LEAVE_TYPES[log.leave_type] || LEAVE_TYPES.ANNUAL;
+    const lTypeText = getLeaveTypeText(log.leave_type, lang);
+    const noticeInfo = getLeaveNoticeDaysForDate(
+      data,
+      log.staff_id,
+      log.work_date,
+      effectiveDate
+    );
+    const isAdvanceApproved =
+      Boolean(noticeInfo && noticeInfo.request.status === 'APPROVED') ||
+      Boolean(log.note?.includes('ล่วงหน้า'));
+
+    rows.push({
+      id: `log_${log.id}`,
+      dateStr: log.work_date,
+      dayIdx,
+      staffId: log.staff_id,
+      staffName: staff ? getStaffDisplayName(staff, lang) : log.staff_id,
+      staffShortName: staff ? getStaffShortDisplayName(staff, lang) : log.staff_id,
+      staffEngName: staff?.engName || log.staff_id,
+      staffAvatarBgClass: staff?.avatarBgClass || 'bg-slate-600',
+      staffPosition: staff ? getStaffPositionLabel(staff, lang) : '',
+      shiftLabel: getShiftLabel(log.shift_code, lang),
+      kind: isAdvanceApproved ? 'LEAVE_APPROVED' : 'LEAVE_LOG',
+      checkinTime: null,
+      checkinStatus: null,
+      earlyCheckinApproved: false,
+      checkoutTime: null,
+      checkoutType: null,
+      checkoutNote: null,
+      leaveTypeLabel: lTypeText.shortLabel,
+      deductQuota: lType.deductQuota && log.shift_code !== 'OFF',
+      noticeDays: noticeInfo ? noticeInfo.noticeDays : null,
+      noticeSubmittedDate: noticeInfo ? noticeInfo.submittedDate : null,
+      note: log.note || noticeInfo?.request.note || '',
+    });
+  });
+
+  // 3. Pending Advance Leave Requests (not yet in adminLogs)
+  (data.leaveRequests || []).forEach((req) => {
+    if (req.status !== 'PENDING') return;
+    const staff = activeList.find((s) => s.id === req.staff_id);
+    const submittedDate =
+      extractDateStrFromTimestamp(req.created_at) || effectiveDate;
+    const noticeDays = getDaysBetween(submittedDate, req.start_date);
+    const lType = LEAVE_TYPES[req.leave_type] || LEAVE_TYPES.ANNUAL;
+    const lTypeText = getLeaveTypeText(req.leave_type, lang);
+
+    enumerateDateRange(req.start_date, req.end_date).forEach((dateStr) => {
+      const shift = staff
+        ? getStaffShiftForDate(staff, dateStr, data)
+        : SHIFTS.OFF;
+      if (staff && shift.code === 'OFF') return;
+      const key = `${dateStr}_${req.staff_id}`;
+      if (loggedKeySet.has(key) || data.checkIns[key]) return;
+      loggedKeySet.add(key);
+
+      rows.push({
+        id: `pend_${req.id}_${dateStr}`,
+        dateStr,
+        dayIdx: getDayOfWeek(dateStr),
+        staffId: req.staff_id,
+        staffName: staff ? getStaffDisplayName(staff, lang) : req.staff_id,
+        staffShortName: staff
+          ? getStaffShortDisplayName(staff, lang)
+          : req.staff_id,
+        staffEngName: staff?.engName || req.staff_id,
+        staffAvatarBgClass: staff?.avatarBgClass || 'bg-slate-600',
+        staffPosition: staff ? getStaffPositionLabel(staff, lang) : '',
+        shiftLabel: getShiftLabel(shift.code, lang),
+        kind: 'LEAVE_PENDING',
+        checkinTime: null,
+        checkinStatus: null,
+        earlyCheckinApproved: false,
+        checkoutTime: null,
+        checkoutType: null,
+        checkoutNote: null,
+        leaveTypeLabel: lTypeText.shortLabel,
+        deductQuota: lType.deductQuota && shift.code !== 'OFF',
+        noticeDays,
+        noticeSubmittedDate: submittedDate,
+        note: req.note || '',
+      });
+    });
+  });
+
+  const filtered = rows.filter((row) => {
+    if (options?.monthPrefix && !row.dateStr.startsWith(options.monthPrefix)) {
+      return false;
+    }
+    if (
+      options?.staffId &&
+      options.staffId !== 'ALL' &&
+      row.staffId !== options.staffId
+    ) {
+      return false;
+    }
+    if (options?.recordType === 'ATTENDANCE' && row.kind !== 'ATTENDANCE') {
+      return false;
+    }
+    if (options?.recordType === 'LEAVE' && row.kind === 'ATTENDANCE') {
+      return false;
+    }
+    return true;
+  });
+
+  const desc = options?.sortOrder !== 'ASC';
+  filtered.sort((a, b) => {
+    const dateCmp = desc
+      ? b.dateStr.localeCompare(a.dateStr)
+      : a.dateStr.localeCompare(b.dateStr);
+    if (dateCmp !== 0) return dateCmp;
+    const timeA = a.checkinTime || '99:99';
+    const timeB = b.checkinTime || '99:99';
+    const timeCmp = timeA.localeCompare(timeB);
+    if (timeCmp !== 0) return timeCmp;
+    return a.staffName.localeCompare(b.staffName);
+  });
+
+  return filtered;
+}
+
 export function exportAttendanceToCSV(
   data: AppDataState,
   isTestMode: boolean,
@@ -473,7 +865,8 @@ export function exportAttendanceToCSV(
           'English Name',
           'Regular Shift',
           'Leave Type',
-          'Deduct Quota (25/yr)',
+          'Advance Notice',
+          'Deduct Quota (30/yr)',
           'Admin Note',
         ]
       : [
@@ -482,7 +875,8 @@ export function exportAttendanceToCSV(
           'ชื่อภาษาอังกฤษ',
           'กะงานปกติ',
           'ประเภทการหยุด',
-          'หักโควตา 25 วัน/ปี',
+          'แจ้งล่วงหน้า',
+          'หักโควตา 30 วัน/ปี',
           'หมายเหตุแอดมิน',
         ];
 
@@ -495,27 +889,97 @@ export function exportAttendanceToCSV(
     const lType = LEAVE_TYPES[log.leave_type] || LEAVE_TYPES.ANNUAL;
     const lTypeText = getLeaveTypeText(log.leave_type, lang);
     const isDeducted = lType.deductQuota && log.shift_code !== 'OFF';
+    const noticeInfo = getLeaveNoticeDaysForDate(
+      data,
+      log.staff_id,
+      log.work_date,
+      effectiveDateStr
+    );
+    const noticeText = noticeInfo
+      ? lang === 'en'
+        ? `${noticeInfo.noticeDays} days notice`
+        : `แจ้งล่วงหน้า ${noticeInfo.noticeDays} วัน`
+      : lang === 'en'
+      ? 'Direct admin log'
+      : 'แอดมินบันทึก';
+
     return [
       log.work_date,
       staff ? staff.name : log.staff_id,
       staff ? staff.engName : '',
       getShiftLabel(log.shift_code, lang),
       lTypeText.shortLabel,
+      noticeText,
       isDeducted ? '1' : '0',
       `"${(log.note || '').replace(/"/g, '""')}"`,
     ].join(',');
   });
 
+  // Check-in / Check-out Attendance Logs
+  const checkInList = Object.values(data.checkIns || {}).sort((a, b) =>
+    a.work_date.localeCompare(b.work_date)
+  );
+  if (checkInList.length > 0) {
+    rows.push('');
+    if (lang === 'en') {
+      rows.push('Daily Check-In & Check-Out Logs,,,,,,,');
+      rows.push(
+        'Date,Staff Name,Shift,Check-In Time,Check-In Status,Check-Out Time,Check-Out Type,Note'
+      );
+    } else {
+      rows.push('บันทึกเวลาเข้า-ออกงานรายวันทั้งหมด,,,,,,,');
+      rows.push(
+        'วันที่,ชื่อพี่เลี้ยง,กะงาน,เวลาเข้างาน,สถานะเข้างาน,เวลาออกงาน,ประเภทออกงาน,หมายเหตุ'
+      );
+    }
+    checkInList.forEach((rec) => {
+      const staff = activeList.find((s) => s.id === rec.staff_id);
+      const staffName = staff ? getStaffDisplayName(staff, lang) : rec.staff_id;
+      const statusText =
+        lang === 'en'
+          ? `${rec.status === 'LATE' ? 'Late' : 'On Time'}${
+              rec.early_checkin_approved ? ' (Emergency Early In)' : ''
+            }`
+          : `${rec.status === 'LATE' ? 'สาย' : 'เข้าปกติ'}${
+              rec.early_checkin_approved ? ' (เข้าก่อนเวลาฉุกเฉิน)' : ''
+            }`;
+      const checkoutTypeText = rec.checkout_time
+        ? rec.checkout_type === 'EARLY_APPROVED'
+          ? lang === 'en'
+            ? 'Early (Approved)'
+            : 'ออกก่อนเวลา (อนุมัติ)'
+          : lang === 'en'
+          ? 'Regular'
+          : 'ออกปกติ'
+        : lang === 'en'
+        ? 'Pending'
+        : 'ยังไม่ลงเวลาออก';
+
+      rows.push(
+        [
+          rec.work_date,
+          staffName,
+          getShiftLabel(rec.shift_code, lang),
+          rec.checkin_time,
+          statusText,
+          rec.checkout_time || '-',
+          checkoutTypeText,
+          `"${(rec.checkout_note || '').replace(/"/g, '""')}"`,
+        ].join(',')
+      );
+    });
+  }
+
   rows.push('');
   if (lang === 'en') {
-    rows.push(`Annual Leave Quota Summary ${targetYear} (25 days/year),,,,,`);
+    rows.push(`Annual Leave Quota Summary ${targetYear} (30 days/year),,,,,,,`);
     rows.push(
-      'Staff Name,Weekly Off,Base Quota,Used Days,Remaining Days,Other Leave Stats'
+      'Staff Name,Weekly Off,Base Quota,Used Days,Remaining Days,Other Leave Stats,,'
     );
   } else {
-    rows.push(`สรุปโควตาวันหยุดคงเหลือ ปี ${targetYear} (25 วัน/ปี),,,,,`);
+    rows.push(`สรุปโควตาวันหยุดคงเหลือ ปี ${targetYear} (30 วัน/ปี),,,,,,,`);
     rows.push(
-      'ชื่อพี่เลี้ยง,วันหยุดประจำสัปดาห์,โควตาตั้งต้น,ใช้ไปแล้ว,คงเหลือ (วัน),สถิติการลาอื่นๆ'
+      'ชื่อพี่เลี้ยง,วันหยุดประจำสัปดาห์,โควตาตั้งต้น,ใช้ไปแล้ว,คงเหลือ (วัน),สถิติการลาอื่นๆ,,'
     );
   }
 
@@ -530,11 +994,11 @@ export function exportAttendanceToCSV(
 
     if (lang === 'en') {
       rows.push(
-        `${getStaffDisplayName(staff, 'en')},${offLabel},${baseQ},${used},${rem},"Personal ${pCount} | Sick(Cert) ${scCount} | Sick(No Cert) ${sncCount} | Absent ${abCount}"`
+        `${getStaffDisplayName(staff, 'en')},${offLabel},${baseQ},${used},${rem},"Personal ${pCount} | Sick(Cert) ${scCount} | Sick(No Cert) ${sncCount} | Absent ${abCount}",,`
       );
     } else {
       rows.push(
-        `${staff.name},${offLabel},${baseQ},${used},${rem},"ลากิจ ${pCount} | ป่วย(มีใบฯ) ${scCount} | ป่วย(ไม่มีใบฯ) ${sncCount} | ขาด ${abCount}"`
+        `${staff.name},${offLabel},${baseQ},${used},${rem},"ลากิจ ${pCount} | ป่วย(มีใบฯ) ${scCount} | ป่วย(ไม่มีใบฯ) ${sncCount} | ขาด ${abCount}",,`
       );
     }
   });
@@ -545,11 +1009,11 @@ export function exportAttendanceToCSV(
   if (events.length > 0) {
     rows.push('');
     if (lang === 'en') {
-      rows.push('Upcoming Schedule Events & Holidays,,,,,');
-      rows.push('Start Date,End Date,Title,Category,Note,');
+      rows.push('Upcoming Schedule Events & Holidays,,,,,,,');
+      rows.push('Start Date,End Date,Title,Category,Note,,,');
     } else {
-      rows.push('กำหนดการและวันหยุดล่วงหน้า (เช่น ปิดเทอม / เปิดเทอม),,,,,');
-      rows.push('วันที่เริ่มต้น,วันที่สิ้นสุด,หัวข้อกำหนดการ,ประเภท,หมายเหตุ,');
+      rows.push('กำหนดการและวันหยุดล่วงหน้า (เช่น ปิดเทอม / เปิดเทอม),,,,,,,');
+      rows.push('วันที่เริ่มต้น,วันที่สิ้นสุด,หัวข้อกำหนดการ,ประเภท,หมายเหตุ,,,');
     }
     events.forEach((ev) => {
       rows.push(
@@ -559,6 +1023,8 @@ export function exportAttendanceToCSV(
           `"${(ev.title || '').replace(/"/g, '""')}"`,
           ev.category,
           `"${(ev.note || '').replace(/"/g, '""')}"`,
+          '',
+          '',
           '',
         ].join(',')
       );

@@ -57,11 +57,11 @@ export function TestModeBar({
   const shortDays = isEn ? EN_SHORT_DAYS : THAI_SHORT_DAYS;
 
   return (
-    <div className="bg-slate-900 text-white border-b border-violet-500/40">
+    <div className="bg-slate-900 text-white border-b border-amber-400/30">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start sm:items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-violet-600/30 border border-violet-400/40 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-amber-400/15 border border-amber-400/30 flex items-center justify-center shrink-0">
               <FlaskConical className="w-5 h-5 text-amber-300" />
             </div>
             <div>

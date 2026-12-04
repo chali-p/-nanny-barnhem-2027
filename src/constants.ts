@@ -84,10 +84,56 @@ export const STAFF_AVATAR_COLORS = [
   { value: 'bg-slate-700', labelTh: 'เทาเข้ม', labelEn: 'Slate' },
 ];
 
+export const STAFF_POSITION_PRESETS: Array<{ th: string; en: string }> = [
+  { th: 'พี่เลี้ยงเด็ก', en: 'Nanny' },
+  { th: 'หัวหน้าพี่เลี้ยง', en: 'Head Nanny' },
+  { th: 'ผู้ช่วยพี่เลี้ยง', en: 'Assistant Nanny' },
+  { th: 'พี่เลี้ยงกะดึก', en: 'Night Nanny' },
+  { th: 'แม่บ้าน', en: 'Housekeeper' },
+  { th: 'คนขับรถ', en: 'Driver' },
+];
+
 export const DEFAULT_POLICY_BANNER: PolicyBannerContent = {
-  th: 'โควต้าวันหยุด 25 วันต่อปี (ไม่รวมวันหยุดปกติ) · วันนักขัตฤกษ์พนักงานเข้างานปกตินับเป็นวันธรรมดา\nลากิจลาป่วยรวมอยู่ในโควต้า 25 วัน · แจ้งลาฉุกเฉินก่อน 8 ชั่วโมง · แจ้งลาหยุดยาวต่อเนื่อง ก่อน 15 วัน',
-  en: 'Annual Leave Quota: 25 days/year (excluding weekly off days) · Public holidays worked count as regular workdays\nPersonal & sick leave are included in the 25-day quota · Emergency leave: 8 hrs notice · Extended consecutive leave: 15 days notice',
+  th: [
+    'ระเบียบการลาและโควต้าวันหยุด · โควต้าวันหยุด 30 วันต่อปี (ไม่รวมวันหยุดปกติ) · วันนักขัตฤกษ์ พนักงานเข้างานปกตินับเป็นวันธรรมดา',
+    'ลากิจและลาป่วยรวมอยู่ในโควต้า 30 วัน · แจ้งลาฉุกเฉินล่วงหน้าอย่างน้อย 8 ชั่วโมง · ใน 1 เดือน ไม่สามารถลางานยาวเกิน 14 วันติดต่อกัน',
+    'แจ้งลาหยุดยาวต่อเนื่องล่วงหน้าอย่างน้อย 15 วัน (ผู้ที่แจ้งลาก่อนจะได้รับสิทธิ์วันลาก่อน)',
+    '🔴 สำหรับผู้ใดไม่ใช้วันหยุดในปีทำงาน ไม่สามารถทบไปปีถัดไปได้ ถือว่าผู้นั้นยินยอมสละสิทธิ์วันลาโดยชอบธรรม',
+  ].join('\n'),
+  en: [
+    'Leave Policy & Quota · Annual quota: 30 days/year (excluding weekly off days) · Public holidays worked count as regular workdays',
+    'Personal & sick leave are included in the 30-day quota · Emergency leave: at least 8 hrs notice · Max 14 consecutive leave days per month',
+    'Extended consecutive leave: at least 15 days advance notice (first-come, first-served priority)',
+    '🔴 Unused leave days cannot be carried over to the next working year; unused days are lawfully forfeited.',
+  ].join('\n'),
 };
+
+const LEGACY_POLICY_TH_DEFAULTS = new Set<string>([
+  'โควต้าวันหยุด 25 วันต่อปี (ไม่รวมวันหยุดปกติ) · วันนักขัตฤกษ์พนักงานเข้างานปกตินับเป็นวันธรรมดา\nลากิจลาป่วยรวมอยู่ในโควต้า 25 วัน · แจ้งลาฉุกเฉินก่อน 8 ชั่วโมง · แจ้งลาหยุดยาวต่อเนื่อง ก่อน 15 วัน',
+  'โควต้าวันหยุด 30 วันต่อปี (ไม่รวมวันหยุดปกติ) · วันนักขัตฤกษ์พนักงานเข้างานปกตินับเป็นวันธรรมดา\nลากิจลาป่วยรวมอยู่ในโควต้า 30 วัน · แจ้งลาฉุกเฉินก่อน 8 ชั่วโมง · แจ้งลาหยุดยาวต่อเนื่อง ก่อน 15 วัน',
+]);
+
+const LEGACY_POLICY_EN_DEFAULTS = new Set<string>([
+  'Annual Leave Quota: 25 days/year (excluding weekly off days) · Public holidays worked count as regular workdays\nPersonal & sick leave are included in the 25-day quota · Emergency leave: 8 hrs notice · Extended consecutive leave: 15 days notice',
+  'Annual Leave Quota: 30 days/year (excluding weekly off days) · Public holidays worked count as regular workdays\nPersonal & sick leave are included in the 30-day quota · Emergency leave: 8 hrs notice · Extended consecutive leave: 15 days notice',
+]);
+
+export function upgradeLegacyPolicyBanner(
+  banner?: Partial<PolicyBannerContent> | null
+): PolicyBannerContent {
+  const rawTh = typeof banner?.th === 'string' ? banner.th.trim() : '';
+  const rawEn = typeof banner?.en === 'string' ? banner.en.trim() : '';
+  return {
+    th:
+      !rawTh || LEGACY_POLICY_TH_DEFAULTS.has(rawTh)
+        ? DEFAULT_POLICY_BANNER.th
+        : banner!.th!,
+    en:
+      !rawEn || LEGACY_POLICY_EN_DEFAULTS.has(rawEn)
+        ? DEFAULT_POLICY_BANNER.en
+        : banner!.en!,
+  };
+}
 
 export const STAFF_LIST: StaffMember[] = [
   {
@@ -95,9 +141,11 @@ export const STAFF_LIST: StaffMember[] = [
     name: 'พี่เอก',
     shortName: 'เอก',
     engName: "P'Ek",
+    position: 'พี่เลี้ยงเด็ก',
+    positionEn: 'Nanny',
     offDayName: 'วันอาทิตย์',
     offDayIndex: 0,
-    defaultQuota: 25,
+    defaultQuota: 30,
     defaultPin: '1111',
     avatarBgClass: 'bg-blue-600',
     schedule: { 1: 'D', 2: 'A', 3: 'D', 4: 'D', 5: 'D', 6: 'B', 0: 'OFF' },
@@ -108,9 +156,11 @@ export const STAFF_LIST: StaffMember[] = [
     name: 'พี่เกด',
     shortName: 'เกด',
     engName: "P'Kade",
+    position: 'พี่เลี้ยงเด็ก',
+    positionEn: 'Nanny',
     offDayName: 'วันพฤหัสบดี',
     offDayIndex: 4,
-    defaultQuota: 25,
+    defaultQuota: 30,
     defaultPin: '2222',
     avatarBgClass: 'bg-violet-600',
     schedule: { 1: 'D', 2: 'D', 3: 'A', 4: 'OFF', 5: 'D', 6: 'D', 0: 'B' },
@@ -121,9 +171,11 @@ export const STAFF_LIST: StaffMember[] = [
     name: 'พี่กิ๊ก',
     shortName: 'กิ๊ก',
     engName: "P'Kik",
+    position: 'พี่เลี้ยงเด็ก',
+    positionEn: 'Nanny',
     offDayName: 'วันศุกร์',
     offDayIndex: 5,
-    defaultQuota: 25,
+    defaultQuota: 30,
     defaultPin: '3333',
     avatarBgClass: 'bg-rose-600',
     schedule: { 1: 'D', 2: 'D', 3: 'D', 4: 'A', 5: 'OFF', 6: 'C', 0: 'C' },
@@ -134,9 +186,11 @@ export const STAFF_LIST: StaffMember[] = [
     name: 'พี่กุ๊ก',
     shortName: 'กุ๊ก',
     engName: "P'Kuk",
+    position: 'พี่เลี้ยงเด็ก',
+    positionEn: 'Nanny',
     offDayName: 'วันเสาร์',
     offDayIndex: 6,
-    defaultQuota: 25,
+    defaultQuota: 30,
     defaultPin: '4444',
     avatarBgClass: 'bg-teal-600',
     schedule: { 1: 'A', 2: 'D', 3: 'D', 4: 'D', 5: 'A', 6: 'OFF', 0: 'D' },
@@ -147,15 +201,15 @@ export const STAFF_LIST: StaffMember[] = [
 export const LEAVE_TYPES: Record<LeaveTypeId, LeaveTypeDefinition> = {
   ANNUAL: {
     id: 'ANNUAL',
-    label: 'ใช้วันหยุด (หักโควตา 25 วัน)',
-    shortLabel: 'ใช้วันหยุด 25 วัน',
+    label: 'ใช้วันหยุด (หักโควตา 30 วัน)',
+    shortLabel: 'ใช้วันหยุด 30 วัน',
     deductQuota: true,
     textClass: 'text-blue-800',
     surfaceClass: 'bg-blue-50 border-blue-200',
   },
   PERSONAL: {
     id: 'PERSONAL',
-    label: 'ลากิจ / วันหยุดส่วนตัว (หักโควตา 25 วัน)',
+    label: 'ลากิจ / วันหยุดส่วนตัว (หักโควตา 30 วัน)',
     shortLabel: 'ลากิจ (ส่วนตัว)',
     deductQuota: true,
     textClass: 'text-violet-800',
@@ -163,7 +217,7 @@ export const LEAVE_TYPES: Record<LeaveTypeId, LeaveTypeDefinition> = {
   },
   SICK_CERT: {
     id: 'SICK_CERT',
-    label: 'ลาป่วย มีใบรับรองแพทย์ (หักโควตา 25 วัน)',
+    label: 'ลาป่วย มีใบรับรองแพทย์ (หักโควตา 30 วัน)',
     shortLabel: 'ลาป่วย (มีใบรับรองแพทย์)',
     deductQuota: true,
     textClass: 'text-emerald-800',
@@ -171,7 +225,7 @@ export const LEAVE_TYPES: Record<LeaveTypeId, LeaveTypeDefinition> = {
   },
   SICK_NO_CERT: {
     id: 'SICK_NO_CERT',
-    label: 'ลาป่วย ไม่มีใบรับรองแพทย์ (หักโควตา 25 วัน)',
+    label: 'ลาป่วย ไม่มีใบรับรองแพทย์ (หักโควตา 30 วัน)',
     shortLabel: 'ลาป่วย (ไม่มีใบรับรองแพทย์)',
     deductQuota: true,
     textClass: 'text-amber-800',
@@ -179,7 +233,7 @@ export const LEAVE_TYPES: Record<LeaveTypeId, LeaveTypeDefinition> = {
   },
   ABSENT: {
     id: 'ABSENT',
-    label: 'ขาดงาน / ไม่แจ้งล่วงหน้า (หักโควตา 25 วัน)',
+    label: 'ขาดงาน / ไม่แจ้งล่วงหน้า (หักโควตา 30 วัน)',
     shortLabel: 'ขาดงาน',
     deductQuota: true,
     textClass: 'text-red-800',
@@ -200,11 +254,11 @@ export const LEAVE_TYPES_EN: Record<
   { label: string; shortLabel: string }
 > = {
   ANNUAL: {
-    label: 'Annual Leave (Deduct from 25-day quota)',
+    label: 'Annual Leave (Deduct from 30-day quota)',
     shortLabel: 'Annual Leave',
   },
   PERSONAL: {
-    label: 'Personal Leave (Deduct from 25-day quota)',
+    label: 'Personal Leave (Deduct from 30-day quota)',
     shortLabel: 'Personal Leave',
   },
   SICK_CERT: {
@@ -354,7 +408,7 @@ export const SCHEDULE_EVENT_CATEGORIES: Record<
 export const SUPABASE_SQL_SCRIPT = `-- 1. ตารางโควตาวันหยุดและรหัส PIN ส่วนตัวพี่เลี้ยง (2027)
 CREATE TABLE IF NOT EXISTS staff_quotas (
   staff_id TEXT PRIMARY KEY,
-  quota_days INTEGER NOT NULL DEFAULT 25,
+  quota_days INTEGER NOT NULL DEFAULT 30,
   staff_pin TEXT NOT NULL DEFAULT '1111',
   leave_adjustments JSONB NOT NULL DEFAULT '{}'::jsonb
 );
@@ -363,13 +417,13 @@ ALTER TABLE staff_quotas
   ADD COLUMN IF NOT EXISTS leave_adjustments JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 INSERT INTO staff_quotas (staff_id, quota_days, staff_pin) VALUES
-  ('ek', 25, '1111'),
-  ('kade', 25, '2222'),
-  ('kik', 25, '3333'),
-  ('kuk', 25, '4444')
+  ('ek', 30, '1111'),
+  ('kade', 30, '2222'),
+  ('kik', 30, '3333'),
+  ('kuk', 30, '4444')
 ON CONFLICT (staff_id) DO NOTHING;
 
--- 2. ตารางบันทึกการกดเข้างานรายวัน
+-- 2. ตารางบันทึกการกดเข้า-ออกงานรายวัน
 CREATE TABLE IF NOT EXISTS attendance_logs (
   id TEXT PRIMARY KEY,
   work_date TEXT NOT NULL,
@@ -377,8 +431,18 @@ CREATE TABLE IF NOT EXISTS attendance_logs (
   shift_code TEXT NOT NULL,
   checkin_time TEXT NOT NULL,
   status TEXT NOT NULL,
+  early_checkin_approved BOOLEAN DEFAULT false,
+  checkout_time TEXT,
+  checkout_type TEXT,
+  checkout_note TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE attendance_logs
+  ADD COLUMN IF NOT EXISTS early_checkin_approved BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS checkout_time TEXT,
+  ADD COLUMN IF NOT EXISTS checkout_type TEXT,
+  ADD COLUMN IF NOT EXISTS checkout_note TEXT;
 
 -- 3. ตารางบันทึกสรุปวันหยุด/หมายเหตุโดยแอดมิน
 CREATE TABLE IF NOT EXISTS leave_records (

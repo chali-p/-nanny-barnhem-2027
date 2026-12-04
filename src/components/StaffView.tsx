@@ -6,18 +6,22 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   ClockAlert,
   Coffee,
   FileDown,
   FileSpreadsheet,
   KeyRound,
   Lock,
+  LogOut,
   Moon,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
   Plus,
   ShieldCheck,
+  Timer,
+  UserPlus,
 } from 'lucide-react';
 import {
   EN_MONTHS,
@@ -30,19 +34,24 @@ import {
 } from '../constants';
 import type { AppDataState, StaffId } from '../types';
 import {
+  buildAttendanceAndLeaveRows,
   enumerateDateRange,
   evaluateStaffStatus,
   extractDateStrFromTimestamp,
+  formatDurationMinutes,
   formatThaiDate,
   formatThaiDateRange,
   formatTimeUnit,
   formatYearDisplay,
   getActiveStaffList,
+  getCheckInWindowStatus,
+  getCheckoutAvailability,
   getDayNameByLang,
   getDayOfWeek,
   getDaysBetween,
   getEffectivePolicyBanner,
   getStaffDisplayName,
+  getStaffPositionLabel,
   getStaffQuotaSummary,
   getStaffShiftForDate,
   getStaffShortDisplayName,
@@ -62,6 +71,8 @@ interface StaffViewProps {
   onPressCalendarDate: (dateStr: string) => void;
   onQuickAddScheduleForDate?: (dateStr: string) => void;
   onEditPolicyBanner?: () => void;
+  onOpenChangeStaffPin?: () => void;
+  onOpenAddStaffModal?: () => void;
 }
 
 function toDateStr(year: number, monthZeroIdx: number, day: number): string {
@@ -80,6 +91,8 @@ export function StaffView({
   onPressCalendarDate,
   onQuickAddScheduleForDate,
   onEditPolicyBanner,
+  onOpenChangeStaffPin,
+  onOpenAddStaffModal,
 }: StaffViewProps) {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
@@ -93,6 +106,8 @@ export function StaffView({
   const [selectedDate, setSelectedDate] = useState<string>(effectiveDate);
   const [isDetailPanelOpen, setIsDetailPanelOpen] = useState<boolean>(false);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
+  const [logScope, setLogScope] = useState<'MONTH' | 'ALL'>('MONTH');
+  const [logStaffFilter, setLogStaffFilter] = useState<'ALL' | StaffId>('ALL');
   const [viewMonth, setViewMonth] = useState<{ year: number; month: number }>(
     () => {
       const [y, m] = effectiveDate.split('-').map(Number);
@@ -105,6 +120,35 @@ export function StaffView({
     const [y, m] = effectiveDate.split('-').map(Number);
     setViewMonth({ year: y, month: m - 1 });
   }, [effectiveDate]);
+
+  const viewedMonthPrefix = `${viewMonth.year}-${String(
+    viewMonth.month + 1
+  ).padStart(2, '0')}`;
+
+  const attendanceRows = useMemo(
+    () =>
+      buildAttendanceAndLeaveRows(data, effectiveDate, lang, {
+        monthPrefix: logScope === 'MONTH' ? viewedMonthPrefix : undefined,
+        staffId: logStaffFilter,
+        recordType: 'ATTENDANCE',
+        sortOrder: 'DESC',
+      }),
+    [data, effectiveDate, lang, logScope, viewedMonthPrefix, logStaffFilter]
+  );
+
+  const allTimeAttendanceCount = useMemo(
+    () =>
+      buildAttendanceAndLeaveRows(data, effectiveDate, lang, {
+        staffId: logStaffFilter,
+        recordType: 'ATTENDANCE',
+      }).length,
+    [data, effectiveDate, lang, logStaffFilter]
+  );
+
+  const checkedOutCount = useMemo(
+    () => attendanceRows.filter((row) => Boolean(row.checkoutTime)).length,
+    [attendanceRows]
+  );
 
   const isViewingToday = selectedDate === effectiveDate;
   const selectedDayIdx = getDayOfWeek(selectedDate);
@@ -149,16 +193,31 @@ export function StaffView({
 
           (data.leaveRequests || []).forEach((req) => {
             if (req.staff_id !== staff.id || req.status === 'REJECTED') return;
-            if (req.status === 'APPROVED' && req.end_date < effectiveDate) return;
+            const overlapsViewedMonth =
+              req.start_date.slice(0, 7) <= viewedMonthPrefix &&
+              viewedMonthPrefix <= req.end_date.slice(0, 7);
+            if (
+              req.status === 'APPROVED' &&
+              req.end_date < effectiveDate &&
+              !overlapsViewedMonth
+            ) {
+              return;
+            }
 
             const submittedDate =
               extractDateStrFromTimestamp(req.created_at) || effectiveDate;
 
+            const leadDays = getDaysBetween(submittedDate, req.start_date);
             enumerateDateRange(req.start_date, req.end_date).forEach((d) => {
               if (getStaffShiftForDate(staff, d, data).code === 'OFF') return;
-              if (req.status === 'APPROVED' && d < effectiveDate) return;
+              if (
+                req.status === 'APPROVED' &&
+                d < effectiveDate &&
+                !d.startsWith(viewedMonthPrefix)
+              ) {
+                return;
+              }
 
-              const leadDays = getDaysBetween(submittedDate, d);
               if (req.status === 'PENDING') {
                 pendingDates.add(d);
                 if (dateToNoticeDays[d] === undefined) {
@@ -270,21 +329,26 @@ export function StaffView({
             ? 'Annual Leave Quota & Rules'
             : 'รายละเอียดโควตาวันหยุดและกติกาการลา'
         }
-        className="bg-gradient-to-r from-rose-50/85 via-white to-amber-50/55 border border-rose-200/75 rounded-2xl px-4 sm:px-5 py-2.5 sm:py-3 flex items-start justify-between gap-3"
+        className="bg-gradient-to-r from-rose-50 via-white to-amber-50/90 border border-rose-200/80 shadow-[0_2px_10px_-4px_rgba(225,29,85,0.08)] rounded-2xl px-3.5 sm:px-5 py-2 sm:py-2.5 flex items-start justify-between gap-3"
       >
-        <div className="text-xs sm:text-sm text-slate-700 space-y-0.5 leading-snug sm:leading-relaxed min-w-0">
-          {activePolicyLines.map((line, idx) => (
-            <p
-              key={idx}
-              className={
-                idx === 0
-                  ? 'font-heading font-semibold text-slate-900'
-                  : 'text-slate-600'
-              }
-            >
-              {line}
-            </p>
-          ))}
+        <div className="text-[11px] sm:text-xs text-slate-700 space-y-0.5 leading-snug min-w-0">
+          {activePolicyLines.map((line, idx) => {
+            const isRedNotice = line.startsWith('🔴');
+            return (
+              <p
+                key={idx}
+                className={
+                  isRedNotice
+                    ? 'font-semibold text-rose-700'
+                    : idx === 0
+                    ? 'font-heading font-semibold text-slate-900'
+                    : 'text-slate-700'
+                }
+              >
+                {line}
+              </p>
+            );
+          })}
         </div>
 
         {isAdminAuthenticated && onEditPolicyBanner && (
@@ -294,7 +358,7 @@ export function StaffView({
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 font-heading font-semibold text-xs transition-colors whitespace-nowrap shrink-0"
             title={isEn ? 'Edit banner text' : 'แก้ไขข้อความแถบนี้'}
           >
-            <Pencil className="w-3.5 h-3.5 shrink-0" />
+            <Pencil className="w-3.5 h-3.5 text-rose-500 shrink-0" />
             <span>{isEn ? 'Edit' : 'แก้ไข'}</span>
           </button>
         )}
@@ -340,10 +404,10 @@ export function StaffView({
         <div
           className={`${
             isDetailPanelOpen ? 'lg:col-span-6' : 'lg:col-span-12'
-          } h-full flex flex-col bg-white border border-rose-100 rounded-2xl p-4 sm:p-6`}
+          } h-full flex flex-col bg-white border border-rose-200/75 rounded-2xl shadow-[0_2px_16px_-6px_rgba(225,29,85,0.08)] p-4 sm:p-6`}
         >
           {/* Month Header & Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-rose-100/80">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-rose-100">
             <div className="flex items-center gap-2.5">
               <CalendarDays className="w-5 h-5 text-rose-500 shrink-0" />
               <h2 className="font-heading font-bold text-lg sm:text-xl text-slate-900">
@@ -353,7 +417,7 @@ export function StaffView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50/70 p-0.5">
+              <div className="inline-flex items-center rounded-xl border border-rose-200/80 bg-rose-50/50 p-0.5">
                 <button
                   type="button"
                   onClick={goToPrevMonth}
@@ -401,9 +465,9 @@ export function StaffView({
                     ? 'Export this month calendar as landscape PDF'
                     : 'ส่งออกปฏิทินเดือนนี้เป็นไฟล์ PDF แนวนอน'
                 }
-                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl border border-rose-200 bg-rose-50/60 hover:bg-rose-100/70 text-rose-700 font-heading font-semibold text-xs transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl border border-rose-200 bg-rose-50/80 hover:bg-rose-100 text-rose-800 font-heading font-semibold text-xs transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <FileDown className="w-4 h-4 shrink-0" />
+                <FileDown className="w-4 h-4 text-rose-600 shrink-0" />
                 <span>
                   {isExportingPdf
                     ? isEn
@@ -430,18 +494,33 @@ export function StaffView({
                     ? 'Export calendar & leave summary to Excel (.xlsx)'
                     : 'ส่งออกปฏิทินและสรุปวันลาเป็นไฟล์ Excel (.xlsx)'
                 }
-                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-800 font-heading font-semibold text-xs transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl border border-emerald-200 bg-emerald-50/85 hover:bg-emerald-100 text-emerald-800 font-heading font-semibold text-xs transition-colors whitespace-nowrap shrink-0"
               >
-                <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>{isEn ? 'Export Excel' : 'ส่งออก Excel'}</span>
               </button>
+              {onOpenChangeStaffPin && (
+                <button
+                  type="button"
+                  onClick={onOpenChangeStaffPin}
+                  title={
+                    isEn
+                      ? 'Change your personal 4-digit PIN'
+                      : 'เปลี่ยนรหัสผ่าน 4 หลักส่วนตัวของพี่เลี้ยง'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl border border-amber-200 bg-amber-50/85 hover:bg-amber-100 text-amber-900 font-heading font-semibold text-xs transition-colors whitespace-nowrap shrink-0"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>{isEn ? 'Change PIN' : 'เปลี่ยนรหัส PIN'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setIsDetailPanelOpen((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 px-3 h-9 rounded-xl border font-heading font-semibold text-xs transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-3.5 h-9 rounded-xl border font-heading font-semibold text-xs transition-colors whitespace-nowrap ${
                   isDetailPanelOpen
-                    ? 'border-slate-800 bg-slate-900 text-white hover:bg-slate-800'
-                    : 'border-slate-200 bg-white hover:bg-rose-50/60 hover:border-rose-200 text-slate-800'
+                    ? 'border-violet-600 bg-violet-600 text-white hover:bg-violet-700'
+                    : 'border-violet-200 bg-violet-50 hover:bg-violet-100 text-violet-900'
                 }`}
               >
                 {isDetailPanelOpen ? (
@@ -451,7 +530,7 @@ export function StaffView({
                   </>
                 ) : (
                   <>
-                    <PanelRightOpen className="w-4 h-4 text-rose-600 shrink-0" />
+                    <PanelRightOpen className="w-4 h-4 text-violet-600 shrink-0" />
                     <span>
                       {isEn
                         ? 'Staff & Leave Quota'
@@ -464,12 +543,12 @@ export function StaffView({
           </div>
 
           {/* Weekday Column Headers */}
-          <div className="grid grid-cols-7 gap-1.5 mt-4 mb-2 bg-rose-50/50 rounded-xl py-1.5">
+          <div className="grid grid-cols-7 gap-1.5 mt-4 mb-2 bg-gradient-to-r from-rose-50/80 via-violet-50/50 to-sky-50/70 border border-rose-100 rounded-xl py-1.5">
             {shortDays.map((dayLabel, idx) => (
               <div
                 key={dayLabel}
                 className={`text-center text-xs font-heading font-semibold py-0.5 ${
-                  idx === 0 ? 'text-rose-600' : 'text-slate-600'
+                  idx === 0 ? 'text-rose-600' : 'text-slate-700'
                 }`}
               >
                 {dayLabel}
@@ -484,7 +563,7 @@ export function StaffView({
                 return (
                   <div
                     key={`empty-${index}`}
-                    className="min-h-[64px] sm:min-h-[76px] rounded-xl bg-slate-50/40"
+                    className="min-h-[64px] sm:min-h-[76px] rounded-xl bg-slate-50/70"
                   />
                 );
               }
@@ -527,7 +606,7 @@ export function StaffView({
                     effectiveDate
                   : '';
                 const noticeDays = matchingReq
-                  ? getDaysBetween(submittedDate, dateStr)
+                  ? getDaysBetween(submittedDate, matchingReq.start_date)
                   : null;
                 const lTypeText = getLeaveTypeText(l.leave_type, lang);
                 return {
@@ -538,9 +617,6 @@ export function StaffView({
                   shortLabel: lTypeText.shortLabel,
                 };
               });
-              const hasApprovedAdvanceOnDay = approvedAdvanceEntries.some(
-                (e) => e.isAdvanceApproved
-              );
 
               const pendingReqsOnDay = (data.leaveRequests || []).filter(
                 (r) => {
@@ -560,7 +636,7 @@ export function StaffView({
                 const st = activeStaff.find((s) => s.id === r.staff_id);
                 const submittedDate =
                   extractDateStrFromTimestamp(r.created_at) || effectiveDate;
-                const noticeDays = getDaysBetween(submittedDate, dateStr);
+                const noticeDays = getDaysBetween(submittedDate, r.start_date);
                 return {
                   id: r.id,
                   staffName: st ? getStaffDisplayName(st, lang) : r.staff_id,
@@ -576,14 +652,12 @@ export function StaffView({
                     setSelectedDate(dateStr);
                     onPressCalendarDate(dateStr);
                   }}
-                  className={`group min-h-[64px] sm:min-h-[76px] h-full p-1.5 sm:p-2 rounded-xl border text-left flex flex-col justify-between transition-all active:scale-[0.98] ${
+                  className={`group min-h-[70px] sm:min-h-[82px] h-full p-1.5 sm:p-2 rounded-xl border text-left flex flex-col justify-between transition-all active:scale-[0.98] ${
                     isSelected
-                      ? 'border-rose-500 bg-rose-50/80 ring-2 ring-rose-500/25'
-                      : hasApprovedAdvanceOnDay
-                      ? 'border-emerald-400 bg-emerald-50/80 hover:bg-emerald-50'
+                      ? 'border-rose-500 bg-rose-50/75 ring-2 ring-rose-500/20'
                       : isToday
-                      ? 'border-emerald-400 bg-emerald-50/50 hover:bg-emerald-50/80'
-                      : 'border-slate-200/80 bg-white hover:border-rose-300 hover:bg-rose-50/25'
+                      ? 'border-emerald-400 bg-emerald-50/60 hover:bg-emerald-50/90'
+                      : 'border-slate-200/90 bg-white hover:border-rose-300 hover:bg-rose-50/35'
                   }`}
                 >
                   <div className="flex items-center justify-between w-full gap-1">
@@ -591,7 +665,7 @@ export function StaffView({
                       className={`font-mono-num text-xs sm:text-sm font-bold leading-none shrink-0 ${
                         isSelected
                           ? 'text-rose-700'
-                          : isToday || hasApprovedAdvanceOnDay
+                          : isToday
                           ? 'text-emerald-700'
                           : dayOfWeek === 0
                           ? 'text-rose-600'
@@ -617,7 +691,7 @@ export function StaffView({
                     </div>
                   </div>
 
-                  <div className="w-full space-y-0.5 overflow-hidden">
+                  <div className="w-full space-y-0.5 min-w-0">
                     {primaryEvent && eventCat && (
                       <p
                         className={`text-[10px] font-heading font-bold truncate leading-tight ${eventCat.textClass}`}
@@ -773,13 +847,17 @@ export function StaffView({
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded border border-emerald-500 bg-emerald-50 inline-block" />
-                {isEn
-                  ? 'Today / Approved Advance Leave'
-                  : 'วันปัจจุบัน / ลาล่วงหน้า (อนุมัติแล้ว)'}
+                {isEn ? 'Today' : 'วันปัจจุบัน'}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded border border-rose-600 bg-rose-50 inline-block" />
                 {isEn ? 'Selected Date' : 'วันที่กำลังเลือกดู'}
+              </span>
+              <span className="font-semibold text-emerald-700">
+                · {isEn ? 'Approved Leave (text)' : 'ลาล่วงหน้าอนุมัติ (ตัวอักษรสีเขียว)'}
+              </span>
+              <span className="font-semibold text-amber-700">
+                · {isEn ? 'Pending (text)' : 'รออนุมัติ (ตัวอักษรสีส้ม)'}
               </span>
               <span>
                 {isEn
@@ -793,7 +871,7 @@ export function StaffView({
         {/* Right: Selected Calendar Day Detail & Staff Action Cards */}
         {isDetailPanelOpen && (
           <div className="lg:col-span-6 h-full flex flex-col gap-3.5">
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shrink-0">
+            <div className="bg-white border border-slate-200 rounded-2xl shadow-[0_1px_3px_rgba(23,21,18,0.04)] p-4 sm:p-5 shrink-0">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-xs font-heading font-semibold text-rose-600">
@@ -819,9 +897,19 @@ export function StaffView({
                     <button
                       type="button"
                       onClick={jumpToToday}
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-heading font-semibold text-xs transition-colors whitespace-nowrap"
+                      className="px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 font-heading font-semibold text-xs transition-colors whitespace-nowrap"
                     >
                       {isEn ? 'Back to Today' : 'กลับไปวันนี้'}
+                    </button>
+                  )}
+                  {isAdminAuthenticated && onOpenAddStaffModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenAddStaffModal}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-heading font-semibold text-xs transition-colors whitespace-nowrap"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isEn ? 'Add Staff' : 'เพิ่มพนักงาน'}</span>
                     </button>
                   )}
                   {isAdminAuthenticated && onQuickAddScheduleForDate && (
@@ -900,7 +988,7 @@ export function StaffView({
                       extractDateStrFromTimestamp(
                         approvedAdvanceReq.created_at
                       ) || effectiveDate,
-                      selectedDate
+                      approvedAdvanceReq.start_date
                     )
                   : null;
 
@@ -925,7 +1013,7 @@ export function StaffView({
                 return (
                   <article
                     key={staff.id}
-                    className={`rounded-2xl border ${cardSurface} p-4 flex flex-col justify-between gap-3 transition-colors`}
+                    className={`rounded-2xl border ${cardSurface} shadow-[0_1px_3px_rgba(23,21,18,0.04)] p-4 flex flex-col justify-between gap-3 transition-colors`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
@@ -935,7 +1023,7 @@ export function StaffView({
                           {getStaffShortDisplayName(staff, lang)}
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <h3 className="font-heading font-bold text-base text-slate-900">
                               {getStaffDisplayName(staff, lang)}
                             </h3>
@@ -944,6 +1032,12 @@ export function StaffView({
                                 {staff.engName}
                               </span>
                             )}
+                            <span aria-hidden="true" className="text-slate-300 text-xs">
+                              ·
+                            </span>
+                            <span className="text-xs font-medium text-slate-500">
+                              {getStaffPositionLabel(staff, lang)}
+                            </span>
                             {isNightWatch && (
                               <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700">
                                 · <Moon className="w-3.5 h-3.5" />{' '}
@@ -998,49 +1092,146 @@ export function StaffView({
                       </div>
                     </div>
 
-                    {evalRes.state === 'CHECKED_IN_ON_TIME' &&
-                      evalRes.checkInRecord && (
-                        <div className="flex items-center justify-between gap-2 bg-emerald-100/70 border border-emerald-200 text-emerald-950 px-3.5 py-2.5 rounded-xl">
-                          <div className="flex items-center gap-2.5">
-                            <Check className="w-4 h-4 text-emerald-700 shrink-0" />
-                            <span className="text-xs font-heading font-bold">
-                              {isEn ? 'Checked in on time ' : 'เข้างานปกติ '}
-                              <span className="font-mono-num">
-                                {formatTimeUnit(
-                                  evalRes.checkInRecord.checkin_time,
-                                  lang
-                                )}
-                              </span>
-                            </span>
-                          </div>
-                          <span className="inline-flex items-center gap-1 text-[11px] font-heading font-semibold text-emerald-800 shrink-0">
-                            <Lock className="w-3 h-3" />{' '}
-                            {isEn ? 'Locked' : 'ล็อกแล้ว'}
-                          </span>
-                        </div>
-                      )}
+                    {(evalRes.state === 'CHECKED_IN_ON_TIME' ||
+                      evalRes.state === 'CHECKED_IN_LATE') &&
+                      evalRes.checkInRecord &&
+                      (() => {
+                        const isLate = evalRes.state === 'CHECKED_IN_LATE';
+                        const rec = evalRes.checkInRecord;
+                        const avail = getCheckoutAvailability(
+                          rec.checkin_time,
+                          effectiveTime
+                        );
+                        const boxClass = isLate
+                          ? 'bg-amber-100/70 border-amber-300 text-amber-950'
+                          : 'bg-emerald-100/70 border-emerald-200 text-emerald-950';
+                        const iconClass = isLate
+                          ? 'text-amber-700'
+                          : 'text-emerald-700';
 
-                    {evalRes.state === 'CHECKED_IN_LATE' &&
-                      evalRes.checkInRecord && (
-                        <div className="flex items-center justify-between gap-2 bg-amber-100/70 border border-amber-300 text-amber-950 px-3.5 py-2.5 rounded-xl">
-                          <div className="flex items-center gap-2.5">
-                            <ClockAlert className="w-4 h-4 text-amber-700 shrink-0" />
-                            <span className="text-xs font-heading font-bold">
-                              {isEn ? 'Checked in late ' : 'เข้างานสาย '}
-                              <span className="font-mono-num">
-                                {formatTimeUnit(
-                                  evalRes.checkInRecord.checkin_time,
-                                  lang
+                        return (
+                          <div className="space-y-2">
+                            <div
+                              className={`flex items-center justify-between gap-2 border px-3.5 py-2.5 rounded-xl ${boxClass}`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {isLate ? (
+                                  <ClockAlert
+                                    className={`w-4 h-4 ${iconClass} shrink-0`}
+                                  />
+                                ) : (
+                                  <Check
+                                    className={`w-4 h-4 ${iconClass} shrink-0`}
+                                  />
                                 )}
-                              </span>
-                            </span>
+                                <div className="min-w-0">
+                                  <span className="text-xs font-heading font-bold block">
+                                    {isLate
+                                      ? isEn
+                                        ? 'Checked in late '
+                                        : 'เข้างานสาย '
+                                      : isEn
+                                      ? 'Checked in on time '
+                                      : 'เข้างานปกติ '}
+                                    <span className="font-mono-num">
+                                      {formatTimeUnit(rec.checkin_time, lang)}
+                                    </span>
+                                    {rec.early_checkin_approved && (
+                                      <span className="text-[11px] font-semibold text-sky-800 ml-1">
+                                        {isEn
+                                          ? '(Emergency Early In)'
+                                          : '(เข้าก่อนเวลาฉุกเฉิน)'}
+                                      </span>
+                                    )}
+                                  </span>
+                                  {rec.checkout_time ? (
+                                    <div className="mt-0.5">
+                                      <span className="text-[11px] font-semibold text-slate-700 block">
+                                        {isEn ? 'Checked out ' : 'ออกงาน '}
+                                        <span className="font-mono-num font-bold">
+                                          {formatTimeUnit(rec.checkout_time, lang)}
+                                        </span>
+                                        {rec.checkout_type === 'EARLY_APPROVED'
+                                          ? isEn
+                                            ? ' (Early)'
+                                            : ' (ก่อนเวลา)'
+                                          : ''}
+                                      </span>
+                                      {rec.checkout_note && (
+                                        <span className="text-[11px] font-medium text-amber-800 block mt-0.5">
+                                          {isEn ? 'Note:' : 'หมายเหตุ:'}{' '}
+                                          {rec.checkout_note}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 mt-0.5">
+                                      <Timer className="w-3 h-3 shrink-0" />
+                                      {avail.canRegularCheckout ? (
+                                        isEn ? (
+                                          '8 hrs completed · Ready to check out'
+                                        ) : (
+                                          'ครบ 8 ชม. แล้ว · กดออกงานได้'
+                                        )
+                                      ) : isEn ? (
+                                        <>
+                                          Out at{' '}
+                                          <span className="font-mono-num font-bold">
+                                            {avail.targetTime}
+                                          </span>{' '}
+                                          ({formatDurationMinutes(avail.remainingMinutes, 'en')}{' '}
+                                          left)
+                                        </>
+                                      ) : (
+                                        <>
+                                          ออกงาน{' '}
+                                          <span className="font-mono-num font-bold">
+                                            {avail.targetTime} น.
+                                          </span>{' '}
+                                          (อีก {formatDurationMinutes(avail.remainingMinutes, 'th')})
+                                        </>
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              {rec.checkout_time && (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[11px] font-heading font-semibold shrink-0 ${
+                                    isLate ? 'text-amber-900' : 'text-emerald-800'
+                                  }`}
+                                >
+                                  <Lock className="w-3 h-3" />{' '}
+                                  {isEn ? 'Locked' : 'ล็อกแล้ว'}
+                                </span>
+                              )}
+                            </div>
+
+                            {isViewingToday && !rec.checkout_time && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenStaffPinModal(staff.id)}
+                                className={`w-full py-2.5 px-3.5 rounded-xl font-heading font-bold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                                  avail.canRegularCheckout
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                    : 'bg-white hover:bg-rose-50 text-rose-700 border border-rose-200'
+                                }`}
+                              >
+                                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {avail.canRegularCheckout
+                                    ? isEn
+                                      ? 'Check Out Now (8 hrs done)'
+                                      : 'กดออกงาน (ครบ 8 ชม. แล้ว)'
+                                    : isEn
+                                    ? 'Check Out / Early Leave (PIN)'
+                                    : 'ออกงาน / ออกก่อนเวลา (ใส่รหัส)'}
+                                </span>
+                              </button>
+                            )}
                           </div>
-                          <span className="inline-flex items-center gap-1 text-[11px] font-heading font-semibold text-amber-900 shrink-0">
-                            <Lock className="w-3 h-3" />{' '}
-                            {isEn ? 'Locked' : 'ล็อกแล้ว'}
-                          </span>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                     {evalRes.state === 'ADMIN_LOGGED' && evalRes.leaveTypeObj && (
                       <div
@@ -1109,20 +1300,67 @@ export function StaffView({
                       </div>
                     )}
 
-                    {isViewingToday && evalRes.state === 'WAITING_CHECKIN' && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenStaffPinModal(staff.id)}
-                        className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-heading font-bold text-sm flex items-center justify-center gap-2 transition-all"
-                      >
-                        <KeyRound className="w-4 h-4 shrink-0" />
-                        <span>
-                          {isEn
-                            ? 'Check In Now (Enter PIN)'
-                            : 'กดลงเวลาเข้างาน (ใส่รหัสส่วนตัว)'}
-                        </span>
-                      </button>
-                    )}
+                    {isViewingToday &&
+                      evalRes.state === 'WAITING_CHECKIN' &&
+                      (() => {
+                        const checkInWin = getCheckInWindowStatus(
+                          shift.start,
+                          effectiveTime
+                        );
+                        if (!checkInWin.isOpen && checkInWin.opensAt) {
+                          return (
+                            <div className="space-y-2">
+                              <div className="w-full py-2.5 px-3.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 font-heading font-semibold text-xs flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                  <span>
+                                    {isEn
+                                      ? `Opens 15m before shift (${checkInWin.opensAt})`
+                                      : `เปิดเข้างานก่อน 15 นาที (${checkInWin.opensAt} น.)`}
+                                  </span>
+                                </span>
+                                <span className="font-mono-num text-[11px] text-slate-500 shrink-0">
+                                  {isEn
+                                    ? `in ${formatDurationMinutes(
+                                        checkInWin.minutesUntilOpen,
+                                        'en'
+                                      )}`
+                                    : `อีก ${formatDurationMinutes(
+                                        checkInWin.minutesUntilOpen,
+                                        'th'
+                                      )}`}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onOpenStaffPinModal(staff.id)}
+                                className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-heading font-bold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {isEn
+                                    ? 'Emergency Early Check-In (Daily Code)'
+                                    : 'เข้างานก่อนเวลาฉุกเฉิน (ใส่รหัสจากแอดมิน)'}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        }
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onOpenStaffPinModal(staff.id)}
+                            className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-heading font-bold text-sm flex items-center justify-center gap-2 transition-all"
+                          >
+                            <KeyRound className="w-4 h-4 shrink-0" />
+                            <span>
+                              {isEn
+                                ? 'Check In Now (Enter PIN)'
+                                : 'กดลงเวลาเข้างาน (ใส่รหัสส่วนตัว)'}
+                            </span>
+                          </button>
+                        );
+                      })()}
 
                     {isViewingToday && evalRes.state === 'MISSING_ALERT' && (
                       <div className="space-y-2">
@@ -1172,7 +1410,7 @@ export function StaffView({
                             extractDateStrFromTimestamp(
                               pendingReq.created_at
                             ) || effectiveDate,
-                            selectedDate
+                            pendingReq.start_date
                           );
                           return (
                             <div className="bg-amber-50 border border-amber-200 px-3.5 py-2 rounded-xl text-xs text-amber-800 flex items-center justify-between gap-2">
@@ -1216,9 +1454,306 @@ export function StaffView({
         )}
       </section>
 
+      {/* Attendance Check-In & Check-Out Time Log Table Below Calendar */}
+      <section
+        aria-label={
+          isEn
+            ? 'Daily Check-In & Check-Out Log'
+            : 'บันทึกเวลาเข้า-ออกงาน'
+        }
+        className="bg-white rounded-2xl border border-rose-200/75 shadow-[0_2px_16px_-6px_rgba(225,29,85,0.08)] p-4 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-rose-100">
+          <div>
+            <h2 className="font-heading font-bold text-base sm:text-lg text-slate-900 flex items-center gap-2">
+              <Clock className="w-5 h-5 text-rose-500 shrink-0" />
+              <span>
+                {isEn
+                  ? 'Daily Check-In & Check-Out Times'
+                  : 'บันทึกเวลาเข้า-ออกงาน'}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isEn
+                ? 'Displays staff check-in and check-out times only (leave requests & advance notice appear on the calendar above).'
+                : 'แสดงเฉพาะเวลาเข้างาน-ออกงานของพนักงาน (รายการลาและแจ้งล่วงหน้ากี่วันแสดงบนปฏิทินด้านบน)'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-xl border border-rose-200/80 bg-rose-50/50 p-0.5">
+              <button
+                type="button"
+                onClick={() => setLogScope('MONTH')}
+                className={`px-3 h-8 rounded-lg font-heading font-semibold text-xs transition-colors whitespace-nowrap ${
+                  logScope === 'MONTH'
+                    ? 'bg-white text-rose-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {isEn
+                  ? `${monthNames[viewMonth.month]}`
+                  : `เดือน ${monthNames[viewMonth.month]}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLogScope('ALL')}
+                className={`px-3 h-8 rounded-lg font-heading font-semibold text-xs transition-colors whitespace-nowrap ${
+                  logScope === 'ALL'
+                    ? 'bg-white text-rose-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {isEn
+                  ? `All (${allTimeAttendanceCount})`
+                  : `ทั้งหมด (${allTimeAttendanceCount})`}
+              </button>
+            </div>
+
+            <select
+              value={logStaffFilter}
+              onChange={(e) =>
+                setLogStaffFilter(e.target.value as 'ALL' | StaffId)
+              }
+              aria-label={isEn ? 'Filter by staff' : 'กรองรายชื่อพี่เลี้ยง'}
+              className="h-9 bg-slate-50 border border-slate-200 rounded-xl px-2.5 text-xs font-heading font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-rose-500"
+            >
+              <option value="ALL">
+                {isEn ? 'All Staff' : 'พี่เลี้ยงทุกคน'}
+              </option>
+              {activeStaff.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {getStaffDisplayName(s, lang)}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportCalendarToExcel({
+                  year: viewMonth.year,
+                  month: viewMonth.month,
+                  effectiveDate,
+                  data,
+                  lang,
+                  filterScope: logScope,
+                  filterStaffId: logStaffFilter,
+                  filterRecordType: 'ATTENDANCE',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-semibold text-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>{isEn ? 'Export Excel (.xlsx)' : 'ส่งออก Excel'}</span>
+            </button>
+          </div>
+        </div>
+
+        {attendanceRows.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+            <span>
+              {isEn ? 'Total records:' : 'บันทึกเข้า-ออกงาน:'}{' '}
+              <strong className="font-mono-num text-emerald-700">
+                {attendanceRows.length}
+              </strong>{' '}
+              {isEn ? 'entries' : 'รายการ'}{' '}
+              <span className="text-slate-400">
+                (
+                {isEn
+                  ? `${checkedOutCount} checked out`
+                  : `ลงเวลาออกแล้ว ${checkedOutCount} รายการ`}
+                )
+              </span>
+            </span>
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left border-collapse">
+            <thead>
+              <tr className="bg-rose-50/60 text-slate-700 border-y border-rose-100 font-heading text-xs">
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                  {isEn ? 'Date' : 'วันที่'}
+                </th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                  {isEn ? 'Staff' : 'ชื่อพี่เลี้ยง'}
+                </th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                  {isEn ? 'Shift' : 'กะงาน'}
+                </th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                  {isEn ? 'Check-In Time' : 'เวลาเข้างาน'}
+                </th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                  {isEn ? 'Check-Out Time' : 'เวลาออกงาน'}
+                </th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                  {isEn ? 'Note' : 'หมายเหตุ'}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {attendanceRows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={6}
+                    className="py-8 text-center text-xs sm:text-sm text-slate-400"
+                  >
+                    <p>
+                      {logScope === 'MONTH'
+                        ? isEn
+                          ? `No check-in/out records in ${monthNames[viewMonth.month]} ${formatYearDisplay(viewMonth.year, lang)}.`
+                          : `ยังไม่มีบันทึกเวลาเข้า-ออกงานในเดือน ${monthNames[viewMonth.month]} ${formatYearDisplay(viewMonth.year, lang)}`
+                        : isEn
+                        ? 'No check-in/out records yet.'
+                        : 'ยังไม่มีบันทึกเวลาเข้า-ออกงาน'}
+                    </p>
+                    {logScope === 'MONTH' && allTimeAttendanceCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setLogScope('ALL')}
+                        className="mt-2 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-heading font-semibold text-xs transition-colors"
+                      >
+                        {isEn
+                          ? `Show all ${allTimeAttendanceCount} records`
+                          : `ดูบันทึกทั้งหมด (${allTimeAttendanceCount} รายการ)`}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ) : (
+                attendanceRows.map((row) => (
+                  <tr
+                    key={row.id}
+                    className="hover:bg-rose-50/25 transition-colors align-top"
+                  >
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDate(row.dateStr);
+                          const [y, m] = row.dateStr.split('-').map(Number);
+                          setViewMonth({ year: y, month: m - 1 });
+                        }}
+                        className="text-left hover:text-rose-700 transition-colors"
+                        title={
+                          isEn
+                            ? 'Jump calendar to this date'
+                            : 'ดูวันที่นี้บนปฏิทิน'
+                        }
+                      >
+                        <div className="text-xs font-semibold text-slate-800">
+                          {formatThaiDate(row.dateStr, lang)}
+                        </div>
+                      </button>
+                    </td>
+
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-7 h-7 rounded-lg ${row.staffAvatarBgClass} text-white font-heading font-bold text-xs flex items-center justify-center shrink-0`}
+                        >
+                          {row.staffShortName}
+                        </span>
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">
+                            {row.staffName}
+                          </div>
+                          {row.staffPosition && (
+                            <div className="text-[11px] text-slate-500">
+                              {row.staffPosition}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+
+                    <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
+                      {row.shiftLabel}
+                    </td>
+
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-num text-xs font-bold text-slate-900">
+                            {formatTimeUnit(row.checkinTime || '', lang)}
+                          </span>
+                          <span
+                            className={`text-[11px] font-heading font-bold ${
+                              row.checkinStatus === 'LATE'
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {row.checkinStatus === 'LATE'
+                              ? isEn
+                                ? '· Late'
+                                : '· สาย'
+                              : isEn
+                              ? '· On time'
+                              : '· ปกติ'}
+                          </span>
+                        </div>
+                        {row.earlyCheckinApproved && (
+                          <div className="text-[11px] font-semibold text-sky-700">
+                            {isEn
+                              ? 'Emergency Early In'
+                              : 'เข้าก่อนเวลาฉุกเฉิน'}
+                          </div>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      {row.checkoutTime ? (
+                        <div className="space-y-0.5">
+                          <div className="font-mono-num text-xs font-bold text-slate-800">
+                            {formatTimeUnit(row.checkoutTime, lang)}
+                          </div>
+                          <div
+                            className={`text-[11px] font-semibold ${
+                              row.checkoutType === 'EARLY_APPROVED'
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {row.checkoutType === 'EARLY_APPROVED'
+                              ? isEn
+                                ? 'Early (Approved)'
+                                : 'ออกก่อนเวลา (อนุมัติ)'
+                              : isEn
+                              ? 'Regular'
+                              : 'ออกงานปกติ'}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-semibold text-amber-700">
+                          {isEn ? 'Pending check-out' : 'ยังไม่ลงเวลาออก'}
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="py-2.5 px-3 text-xs">
+                      {row.checkoutNote ? (
+                        <span className="text-amber-800 font-medium">
+                          {row.checkoutNote}
+                        </span>
+                      ) : (
+                        <span className="text-slate-300">-</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Future Schedule & Holiday Annotations */}
       {upcomingOrActiveEvents.length > 0 && (
-        <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-[0_1px_3px_rgba(23,21,18,0.04)] p-5 sm:p-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4">
             <h2 className="font-heading font-bold text-base sm:text-lg text-slate-900 flex items-center gap-2">
               <CalendarRange className="w-5 h-5 text-amber-600 shrink-0" />

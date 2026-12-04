@@ -5,6 +5,7 @@ import {
   SUPABASE_SQL_SCRIPT,
   TEST_DAY_2027_DATES,
   getLeaveTypeText,
+  upgradeLegacyPolicyBanner,
 } from './constants';
 import type {
   AppConfig,
@@ -25,7 +26,10 @@ import {
   exportAttendanceToCSV,
   formatThaiDate,
   formatTimeUnit,
+  generateRandomDailyCode,
   getActiveStaffList,
+  getCheckInWindowStatus,
+  getDailyEarlyLeaveCode,
   getDayNameByLang,
   getDaysBetween,
   getEffectivePolicyBanner,
@@ -43,11 +47,16 @@ import { useLanguage } from './utils/i18n';
 import {
   CONFIG_STORAGE_KEY,
   LIVE_DATA_KEY,
+  LIVE_HISTORY_BACKUP_KEY,
   TEST_DATA_KEY,
+  TEST_HISTORY_BACKUP_KEY,
+  type HistoryBackupSnapshot,
   createDefaultDataObj,
   loadConfig,
+  loadHistoryBackup,
   loadStorageData,
   saveConfig,
+  saveHistoryBackup,
   saveStorageData,
 } from './utils/storage';
 import { TopBar } from './components/TopBar';
@@ -66,7 +75,9 @@ import {
   WeeklyScheduleModal,
 } from './components/Modals';
 import {
+  HistoryResetModal,
   PolicyBannerModal,
+  StaffChangePinModal,
   StaffMemberModal,
 } from './components/StaffPolicyModals';
 
@@ -138,6 +149,17 @@ export default function App() {
     useState<ScheduleEvent | null>(null);
   const [scheduleDefaultDate, setScheduleDefaultDate] = useState<string | null>(
     null
+  );
+  const [changePinModalState, setChangePinModalState] = useState<{
+    isOpen: boolean;
+    initialStaffId: StaffId | null;
+  }>({ isOpen: false, initialStaffId: null });
+  const [isHistoryResetModalOpen, setIsHistoryResetModalOpen] = useState(false);
+  const [liveBackup, setLiveBackup] = useState<HistoryBackupSnapshot | null>(
+    () => loadHistoryBackup(LIVE_HISTORY_BACKUP_KEY)
+  );
+  const [testBackup, setTestBackup] = useState<HistoryBackupSnapshot | null>(
+    () => loadHistoryBackup(TEST_HISTORY_BACKUP_KEY)
   );
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -240,7 +262,18 @@ export default function App() {
       const nextCheckIns: Record<string, CheckInRecord> = {};
       if (cRes.data) {
         cRes.data.forEach((row: CheckInRecord) => {
-          nextCheckIns[`${row.work_date}_${row.staff_id}`] = row;
+          nextCheckIns[`${row.work_date}_${row.staff_id}`] = {
+            id: row.id,
+            work_date: row.work_date,
+            staff_id: row.staff_id,
+            shift_code: row.shift_code,
+            checkin_time: row.checkin_time,
+            status: row.status,
+            early_checkin_approved: row.early_checkin_approved || undefined,
+            checkout_time: row.checkout_time || undefined,
+            checkout_type: row.checkout_type || undefined,
+            checkout_note: row.checkout_note || undefined,
+          };
         });
       }
 
@@ -285,6 +318,7 @@ export default function App() {
 
       let nextStaffMembers = prev.staffMembers;
       let nextPolicyBanner = prev.policyBanner;
+      let nextDailyEarlyCodes = prev.dailyEarlyCodes || {};
       if (!settingsRes.error && settingsRes.data) {
         settingsRes.data.forEach(
           (row: { key: string; value: unknown }) => {
@@ -301,8 +335,47 @@ export default function App() {
             ) {
               const b = row.value as Partial<PolicyBannerContent>;
               if (typeof b.th === 'string' && typeof b.en === 'string') {
-                nextPolicyBanner = { th: b.th, en: b.en };
+                nextPolicyBanner = upgradeLegacyPolicyBanner(b);
               }
+            } else if (
+              row.key === 'daily_early_codes' &&
+              row.value &&
+              typeof row.value === 'object' &&
+              !Array.isArray(row.value)
+            ) {
+              nextDailyEarlyCodes = row.value as Record<string, string>;
+            } else if (
+              row.key === 'daily_checkouts' &&
+              row.value &&
+              typeof row.value === 'object' &&
+              !Array.isArray(row.value)
+            ) {
+              const backups = row.value as Record<
+                string,
+                {
+                  early_checkin_approved?: boolean;
+                  checkout_time?: string;
+                  checkout_type?: 'REGULAR' | 'EARLY_APPROVED';
+                  checkout_note?: string;
+                }
+              >;
+              Object.entries(backups).forEach(([k, b]) => {
+                if (nextCheckIns[k]) {
+                  nextCheckIns[k] = {
+                    ...nextCheckIns[k],
+                    early_checkin_approved:
+                      nextCheckIns[k].early_checkin_approved ||
+                      b.early_checkin_approved ||
+                      undefined,
+                    checkout_time:
+                      nextCheckIns[k].checkout_time || b.checkout_time,
+                    checkout_type:
+                      nextCheckIns[k].checkout_type || b.checkout_type,
+                    checkout_note:
+                      nextCheckIns[k].checkout_note || b.checkout_note,
+                  };
+                }
+              });
             }
           }
         );
@@ -318,6 +391,7 @@ export default function App() {
         leaveRequests: nextLeaveRequests,
         staffMembers: nextStaffMembers,
         policyBanner: nextPolicyBanner,
+        dailyEarlyCodes: nextDailyEarlyCodes,
       };
       saveStorageData(LIVE_DATA_KEY, merged);
       return merged;
@@ -419,26 +493,73 @@ export default function App() {
     [activeData.leaveRequests]
   );
 
-  // Staff check-in handlers
+  // Supabase attendance_logs sync helper (with fallback if checkout columns haven't been migrated yet)
+  const syncAttendanceRecordToSupabase = async (
+    record: CheckInRecord,
+    nextCheckInsMap: Record<string, CheckInRecord>
+  ) => {
+    if (isTestModeUnlocked || !supabaseRef.current) return;
+    const { error } = await supabaseRef.current
+      .from('attendance_logs')
+      .upsert(record);
+    if (error) {
+      await supabaseRef.current.from('attendance_logs').upsert({
+        id: record.id,
+        work_date: record.work_date,
+        staff_id: record.staff_id,
+        shift_code: record.shift_code,
+        checkin_time: record.checkin_time,
+        status: record.status,
+      });
+      const checkoutBackup: Record<
+        string,
+        {
+          early_checkin_approved?: boolean;
+          checkout_time?: string;
+          checkout_type?: 'REGULAR' | 'EARLY_APPROVED';
+          checkout_note?: string;
+        }
+      > = {};
+      Object.entries(nextCheckInsMap).forEach(([k, rec]) => {
+        if (rec.checkout_time || rec.early_checkin_approved) {
+          checkoutBackup[k] = {
+            early_checkin_approved: rec.early_checkin_approved,
+            checkout_time: rec.checkout_time,
+            checkout_type: rec.checkout_type,
+            checkout_note: rec.checkout_note,
+          };
+        }
+      });
+      await syncAppSettingToSupabase('daily_checkouts', checkoutBackup);
+    }
+  };
+
+  // Staff check-in & check-out handlers
   const handleOpenStaffPinModal = (staffId: StaffId) => {
     const key = `${effectiveDate}_${staffId}`;
+    const existingCheckIn = activeData.checkIns[key];
     if (
-      activeData.checkIns[key] ||
+      existingCheckIn?.checkout_time ||
       activeData.adminLogs.some(
         (l) => l.work_date === effectiveDate && l.staff_id === staffId
       )
     ) {
       showToast(
         isEn
-          ? 'Already checked in today. Locked to prevent duplicate entries.'
-          : 'ลงเวลาของวันนี้ไปแล้ว ถูกล็อกสิทธิ์ไม่สามารถกดซ้ำได้'
+          ? 'Already checked in and checked out today.'
+          : 'ลงเวลาเข้า-ออกงานของวันนี้เรียบร้อยแล้ว'
       );
       return;
     }
+
     setPinCheckInStaffId(staffId);
   };
 
-  const handleConfirmStaffCheckInForId = async (staffId: StaffId) => {
+  const handleConfirmStaffCheckInForId = async (
+    staffId: StaffId,
+    keepModalOpen = false,
+    earlyApproved = false
+  ) => {
     const key = `${effectiveDate}_${staffId}`;
 
     if (
@@ -448,7 +569,7 @@ export default function App() {
       )
     ) {
       setPinCheckInStaffId(null);
-      setCalendarModalDate(null);
+      if (!keepModalOpen) setCalendarModalDate(null);
       showToast(
         isEn
           ? 'Already checked in today. Locked to prevent duplicate entries.'
@@ -462,6 +583,16 @@ export default function App() {
     const shift = getStaffShiftForDate(staff, effectiveDate, activeData);
     if (shift.code === 'OFF') return;
 
+    const checkInWin = getCheckInWindowStatus(shift.start, effectiveTime);
+    if (!checkInWin.isOpen && !earlyApproved && checkInWin.opensAt) {
+      showToast(
+        isEn
+          ? `Check-in opens 15 mins before shift start (${checkInWin.opensAt}). Enter today’s Admin code to unlock early check-in.`
+          : `ระบบเปิดให้ลงเวลาเข้างานก่อนเริ่มกะ 15 นาที (เปิดเวลา ${checkInWin.opensAt} น.) หากฉุกเฉินกรุณาใส่รหัสผ่านรายวันจากแอดมิน`
+      );
+      return;
+    }
+
     const late = isShiftLate(shift.start, effectiveTime);
     const record: CheckInRecord = {
       id: key,
@@ -470,18 +601,18 @@ export default function App() {
       shift_code: shift.code,
       checkin_time: effectiveTime,
       status: late ? 'LATE' : 'ON_TIME',
+      early_checkin_approved: earlyApproved ? true : undefined,
     };
 
+    const nextCheckIns = { ...activeData.checkIns, [key]: record };
     updateActiveData((prev) => ({
       ...prev,
       checkIns: { ...prev.checkIns, [key]: record },
     }));
     setPinCheckInStaffId(null);
-    setCalendarModalDate(null);
+    if (!keepModalOpen) setCalendarModalDate(null);
 
-    if (!isTestModeUnlocked && supabaseRef.current) {
-      await supabaseRef.current.from('attendance_logs').upsert(record);
-    }
+    await syncAttendanceRecordToSupabase(record, nextCheckIns);
 
     const staffName = getStaffDisplayName(staff, lang);
     const timeFormatted = formatTimeUnit(effectiveTime, lang);
@@ -492,16 +623,80 @@ export default function App() {
       : '';
     showToast(
       isEn
-        ? `${staffName} checked in ${late ? 'late' : 'on time'} (${timeFormatted}) and locked.${suffix}`
+        ? `${staffName} checked in ${
+            earlyApproved
+              ? '(emergency early approved)'
+              : late
+              ? 'late'
+              : 'on time'
+          } (${timeFormatted}). Counting 8 hrs to Check Out.${suffix}`
+        : earlyApproved
+        ? `${staffName} ปลดล็อกเข้างานก่อนเวลาฉุกเฉินแล้ว (${timeFormatted}) เริ่มนับ 8 ชม.${suffix}`
         : late
-        ? `${staffName} ลงเวลาเข้างานสาย (${timeFormatted}) และล็อกสิทธิ์แล้ว${suffix}`
-        : `${staffName} ลงเวลาเข้างานปกติ (${timeFormatted}) และล็อกสิทธิ์แล้ว${suffix}`
+        ? `${staffName} ลงเวลาเข้างานสาย (${timeFormatted}) เริ่มนับ 8 ชม. แล้ว${suffix}`
+        : `${staffName} ลงเวลาเข้างานปกติ (${timeFormatted}) เริ่มนับ 8 ชม. แล้ว${suffix}`
     );
   };
 
-  const handleConfirmStaffCheckIn = async () => {
+  const handleConfirmStaffCheckOut = async (
+    staffId: StaffId,
+    checkoutType: 'REGULAR' | 'EARLY_APPROVED',
+    keepModalOpen = false,
+    checkoutNote?: string
+  ) => {
+    const key = `${effectiveDate}_${staffId}`;
+    const existing = activeData.checkIns[key];
+    if (!existing || existing.checkout_time) {
+      setPinCheckInStaffId(null);
+      if (!keepModalOpen) setCalendarModalDate(null);
+      return;
+    }
+
+    const staff = activeStaff.find((s) => s.id === staffId);
+    if (!staff) return;
+
+    const updatedRecord: CheckInRecord = {
+      ...existing,
+      checkout_time: effectiveTime,
+      checkout_type: checkoutType,
+      checkout_note: checkoutNote?.trim() || undefined,
+    };
+
+    const nextCheckIns = { ...activeData.checkIns, [key]: updatedRecord };
+    updateActiveData((prev) => ({
+      ...prev,
+      checkIns: { ...prev.checkIns, [key]: updatedRecord },
+    }));
+    setPinCheckInStaffId(null);
+    if (!keepModalOpen) setCalendarModalDate(null);
+
+    await syncAttendanceRecordToSupabase(updatedRecord, nextCheckIns);
+
+    const staffName = getStaffDisplayName(staff, lang);
+    const timeFormatted = formatTimeUnit(effectiveTime, lang);
+    const suffix = isTestModeUnlocked
+      ? isEn
+        ? ' [Test Mode]'
+        : ' [โหมดทดสอบ]'
+      : '';
+    showToast(
+      isEn
+        ? `${staffName} checked out (${timeFormatted})${
+            checkoutType === 'EARLY_APPROVED' ? ' · Early Approved' : ''
+          }.${suffix}`
+        : `${staffName} ลงเวลาออกงานแล้ว (${timeFormatted})${
+            checkoutType === 'EARLY_APPROVED' ? ' · ออกก่อนเวลา (อนุมัติแล้ว)' : ''
+          }${suffix}`
+    );
+  };
+
+  const handleConfirmStaffCheckIn = async (earlyApproved = false) => {
     if (!pinCheckInStaffId) return;
-    await handleConfirmStaffCheckInForId(pinCheckInStaffId);
+    await handleConfirmStaffCheckInForId(
+      pinCheckInStaffId,
+      false,
+      earlyApproved
+    );
   };
 
   // Admin auth & Test mode handlers
@@ -584,7 +779,10 @@ export default function App() {
   // Admin daily edit handlers
   const handleSaveWorkTime = async (
     timeVal: string,
-    statusVal: 'ON_TIME' | 'LATE'
+    statusVal: 'ON_TIME' | 'LATE',
+    checkoutTime?: string,
+    checkoutType?: 'REGULAR' | 'EARLY_APPROVED',
+    checkoutNote?: string
   ) => {
     if (!editTarget) return;
     const { staffId, dateStr } = editTarget;
@@ -600,8 +798,12 @@ export default function App() {
       shift_code: shift.code,
       checkin_time: timeVal,
       status: statusVal,
+      checkout_time: checkoutTime || undefined,
+      checkout_type: checkoutTime ? checkoutType || 'REGULAR' : undefined,
+      checkout_note: checkoutTime ? checkoutNote?.trim() || undefined : undefined,
     };
 
+    const nextCheckIns = { ...activeData.checkIns, [key]: record };
     updateActiveData((prev) => ({
       ...prev,
       adminLogs: prev.adminLogs.filter(
@@ -616,14 +818,36 @@ export default function App() {
         .from('leave_records')
         .delete()
         .match({ work_date: dateStr, staff_id: staffId });
-      await supabaseRef.current.from('attendance_logs').upsert(record);
+      await syncAttendanceRecordToSupabase(record, nextCheckIns);
     }
 
     const staffName = getStaffDisplayName(staff, lang);
     showToast(
       isEn
-        ? `Saved check-in time for ${staffName}.`
-        : `บันทึกเวลาเข้างานของ ${staffName} เรียบร้อยแล้ว`
+        ? `Saved work time for ${staffName}.`
+        : `บันทึกเวลาเข้า-ออกงานของ ${staffName} เรียบร้อยแล้ว`
+    );
+  };
+
+  const handleRegenerateDailyCode = async (dateStr: string) => {
+    const currentCode = getDailyEarlyLeaveCode(dateStr, activeData);
+    const newCode = generateRandomDailyCode(currentCode);
+    const nextDailyCodes = {
+      ...(activeData.dailyEarlyCodes || {}),
+      [dateStr]: newCode,
+    };
+    updateActiveData((prev) => ({
+      ...prev,
+      dailyEarlyCodes: {
+        ...(prev.dailyEarlyCodes || {}),
+        [dateStr]: newCode,
+      },
+    }));
+    await syncAppSettingToSupabase('daily_early_codes', nextDailyCodes);
+    showToast(
+      isEn
+        ? `Generated new daily early check-out code: ${newCode}`
+        : `สุ่มรหัสผ่านรายวันใหม่เรียบร้อย: ${newCode}`
     );
   };
 
@@ -852,7 +1076,11 @@ export default function App() {
     }
   };
 
-  const handleConfirmStaffPin = async (staffId: StaffId, newPin: string) => {
+  const handleConfirmStaffPin = async (
+    staffId: StaffId,
+    newPin: string,
+    hidePinInToast = false
+  ) => {
     if (newPin.length < 4 || !/^\d+$/.test(newPin)) {
       showToast(
         isEn
@@ -867,17 +1095,22 @@ export default function App() {
       staffPins: { ...prev.staffPins, [staffId]: newPin },
     }));
     setPromptDialog(null);
+    setChangePinModalState({ isOpen: false, initialStaffId: null });
 
     await syncStaffQuotaRowToSupabase(
       staffId,
-      activeData.quotas[staffId] ?? (staff?.defaultQuota || 25),
+      activeData.quotas[staffId] ?? (staff?.defaultQuota || 30),
       newPin,
       activeData.leaveAdjustments?.[staffId]
     );
     if (staff) {
       const staffName = getStaffDisplayName(staff, lang);
       showToast(
-        isEn
+        hidePinInToast
+          ? isEn
+            ? `Updated 4-digit PIN for ${staffName}.`
+            : `เปลี่ยนรหัสผ่าน 4 หลักของ ${staffName} เรียบร้อยแล้ว`
+          : isEn
           ? `Updated personal PIN for ${staffName} to ${newPin}.`
           : `เปลี่ยนรหัส PIN ส่วนตัวของ ${staffName} เป็น ${newPin} แล้ว`
       );
@@ -911,7 +1144,7 @@ export default function App() {
 
     await syncStaffQuotaRowToSupabase(
       staffId,
-      activeData.quotas[staffId] ?? (staff?.defaultQuota || 25),
+      activeData.quotas[staffId] ?? (staff?.defaultQuota || 30),
       getStaffPin(activeData, staffId),
       nextStaffAdjustments
     );
@@ -1171,6 +1404,196 @@ export default function App() {
     );
   };
 
+  // History Backup, Clear & Restore handlers
+  const activeBackup = isTestModeUnlocked ? testBackup : liveBackup;
+
+  const syncFullHistoryStateToSupabase = async (
+    nextData: AppDataState,
+    syncRosterAndEvents: boolean
+  ) => {
+    if (isTestModeUnlocked || !supabaseRef.current) return;
+    const client = supabaseRef.current;
+    try {
+      await client.from('attendance_logs').delete().neq('id', '__none__');
+      const checkInList = Object.values(nextData.checkIns || {});
+      if (checkInList.length > 0) {
+        const { error } = await client
+          .from('attendance_logs')
+          .upsert(checkInList);
+        if (error) {
+          await client.from('attendance_logs').upsert(
+            checkInList.map((r) => ({
+              id: r.id,
+              work_date: r.work_date,
+              staff_id: r.staff_id,
+              shift_code: r.shift_code,
+              checkin_time: r.checkin_time,
+              status: r.status,
+            }))
+          );
+        }
+        const checkoutBackup: Record<
+          string,
+          {
+            early_checkin_approved?: boolean;
+            checkout_time?: string;
+            checkout_type?: 'REGULAR' | 'EARLY_APPROVED';
+            checkout_note?: string;
+          }
+        > = {};
+        Object.entries(nextData.checkIns || {}).forEach(([k, rec]) => {
+          if (rec.checkout_time || rec.early_checkin_approved) {
+            checkoutBackup[k] = {
+              early_checkin_approved: rec.early_checkin_approved,
+              checkout_time: rec.checkout_time,
+              checkout_type: rec.checkout_type,
+              checkout_note: rec.checkout_note,
+            };
+          }
+        });
+        await syncAppSettingToSupabase('daily_checkouts', checkoutBackup);
+      } else {
+        await syncAppSettingToSupabase('daily_checkouts', {});
+      }
+
+      await client.from('leave_records').delete().neq('id', '__none__');
+      if (nextData.adminLogs && nextData.adminLogs.length > 0) {
+        await client.from('leave_records').upsert(nextData.adminLogs);
+      }
+
+      await client.from('leave_requests').delete().neq('id', '__none__');
+      if (nextData.leaveRequests && nextData.leaveRequests.length > 0) {
+        await client.from('leave_requests').upsert(nextData.leaveRequests);
+      }
+
+      if (syncRosterAndEvents) {
+        await client.from('staff_quotas').delete().neq('staff_id', '__none__');
+      }
+      const staffList = getActiveStaffList(nextData);
+      await Promise.all(
+        staffList.map((s) =>
+          syncStaffQuotaRowToSupabase(
+            s.id,
+            nextData.quotas[s.id] ?? s.defaultQuota ?? 30,
+            getStaffPin(nextData, s.id),
+            nextData.leaveAdjustments?.[s.id]
+          )
+        )
+      );
+
+      await syncAppSettingToSupabase(
+        'daily_early_codes',
+        nextData.dailyEarlyCodes || {}
+      );
+
+      if (syncRosterAndEvents) {
+        await client.from('schedule_events').delete().neq('id', '__none__');
+        if (nextData.scheduleEvents && nextData.scheduleEvents.length > 0) {
+          await client.from('schedule_events').upsert(nextData.scheduleEvents);
+        }
+        await syncAppSettingToSupabase(
+          'staff_members',
+          nextData.staffMembers || staffList
+        );
+        if (nextData.policyBanner) {
+          await syncAppSettingToSupabase('policy_banner', nextData.policyBanner);
+        }
+      }
+    } catch {
+      // Local state already updated safely
+    }
+  };
+
+  const handleSaveHistoryBackupNow = () => {
+    const backupKey = isTestModeUnlocked
+      ? TEST_HISTORY_BACKUP_KEY
+      : LIVE_HISTORY_BACKUP_KEY;
+    const snapshot = saveHistoryBackup(backupKey, activeData);
+    if (isTestModeUnlocked) {
+      setTestBackup(snapshot);
+    } else {
+      setLiveBackup(snapshot);
+    }
+    showToast(
+      isEn
+        ? 'Saved history backup snapshot.'
+        : 'สำรองประวัติข้อมูลเรียบร้อยแล้ว'
+    );
+  };
+
+  const handleClearHistory = async (includeRosterAndEvents: boolean) => {
+    const backupKey = isTestModeUnlocked
+      ? TEST_HISTORY_BACKUP_KEY
+      : LIVE_HISTORY_BACKUP_KEY;
+    const snapshot = saveHistoryBackup(backupKey, activeData);
+    if (isTestModeUnlocked) {
+      setTestBackup(snapshot);
+    } else {
+      setLiveBackup(snapshot);
+    }
+
+    let nextData: AppDataState;
+    if (includeRosterAndEvents) {
+      nextData = createDefaultDataObj();
+    } else {
+      const currentStaff = getActiveStaffList(activeData);
+      const resetQuotas: Record<string, number> = {};
+      currentStaff.forEach((s) => {
+        resetQuotas[s.id] = s.defaultQuota || 30;
+      });
+      nextData = {
+        ...activeData,
+        quotas: resetQuotas,
+        checkIns: {},
+        adminLogs: [],
+        leaveAdjustments: {},
+        leaveRequests: [],
+        dailyEarlyCodes: {},
+      };
+    }
+
+    if (isTestModeUnlocked) {
+      setTestData(nextData);
+      saveStorageData(TEST_DATA_KEY, nextData);
+    } else {
+      setLiveData(nextData);
+      saveStorageData(LIVE_DATA_KEY, nextData);
+    }
+
+    setIsHistoryResetModalOpen(false);
+    await syncFullHistoryStateToSupabase(nextData, includeRosterAndEvents);
+
+    showToast(
+      isEn
+        ? 'Cleared history & reset quotas (backup saved automatically).'
+        : 'ล้างค่าประวัติและคืนค่าโควตาเรียบร้อยแล้ว (สำรองข้อมูลเดิมไว้ให้แล้ว)'
+    );
+  };
+
+  const handleRestoreHistory = async () => {
+    if (!activeBackup) return;
+    const restored = JSON.parse(
+      JSON.stringify(activeBackup.data)
+    ) as AppDataState;
+
+    if (isTestModeUnlocked) {
+      setTestData(restored);
+      saveStorageData(TEST_DATA_KEY, restored);
+    } else {
+      setLiveData(restored);
+      saveStorageData(LIVE_DATA_KEY, restored);
+    }
+
+    setIsHistoryResetModalOpen(false);
+    await syncFullHistoryStateToSupabase(restored, true);
+
+    showToast(
+      isEn
+        ? 'Restored history from saved backup.'
+        : 'คืนค่าประวัติจากข้อมูลสำรองเรียบร้อยแล้ว'
+    );
+  };
+
   // Supabase & Admin PIN config
   const handleSaveSupabase = (url: string, key: string) => {
     if (!url || !key) {
@@ -1264,7 +1687,7 @@ export default function App() {
     : formatTimeUnit(`${effectiveTime}:${liveSeconds}`, lang);
 
   return (
-    <div id="top" className="min-h-screen flex flex-col bg-[#FAF8F7] text-slate-900 pb-14">
+    <div id="top" className="min-h-screen flex flex-col bg-gradient-to-b from-[#FFF8FB] via-[#FCF9FE] to-[#F7FBFF] text-slate-900 pb-14">
       {isAdminAuthenticated && isTestModeUnlocked && (
         <TestModeBar
           simDate={simDate}
@@ -1312,6 +1735,15 @@ export default function App() {
         onOpenSupabaseModal={() => setIsSupabaseModalOpen(true)}
         onOpenWeeklySchedule={() => setIsWeeklyScheduleOpen(true)}
         onOpenAdvanceLeave={() => setIsAdvanceLeaveOpen(true)}
+        onOpenAddStaffModal={() => {
+          setEditingStaffMember(null);
+          setIsStaffModalOpen(true);
+        }}
+        onEditPolicyBanner={() => setIsPolicyBannerModalOpen(true)}
+        onOpenChangeStaffPin={() =>
+          setChangePinModalState({ isOpen: true, initialStaffId: null })
+        }
+        onOpenHistoryResetModal={() => setIsHistoryResetModalOpen(true)}
       />
 
       <main className="max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 sm:pt-7 flex-1">
@@ -1329,6 +1761,13 @@ export default function App() {
               setIsScheduleModalOpen(true);
             }}
             onEditPolicyBanner={() => setIsPolicyBannerModalOpen(true)}
+            onOpenChangeStaffPin={() =>
+              setChangePinModalState({ isOpen: true, initialStaffId: null })
+            }
+            onOpenAddStaffModal={() => {
+              setEditingStaffMember(null);
+              setIsStaffModalOpen(true);
+            }}
           />
         ) : (
           <AdminView
@@ -1399,6 +1838,8 @@ export default function App() {
             onPromptDeleteStaff={(staff) =>
               setPromptDialog({ type: 'DELETE_STAFF', staff })
             }
+            onRegenerateDailyCode={handleRegenerateDailyCode}
+            onOpenHistoryResetModal={() => setIsHistoryResetModalOpen(true)}
             onExportCSV={() => {
               exportAttendanceToCSV(
                 activeData,
@@ -1423,13 +1864,30 @@ export default function App() {
         shift={pinModalShift}
         replacedForStaff={pinModalEffective?.replacedForStaff || null}
         originalShift={pinModalEffective?.originalShift || null}
+        existingCheckIn={
+          pinModalStaff
+            ? activeData.checkIns[`${effectiveDate}_${pinModalStaff.id}`]
+            : undefined
+        }
+        effectiveDate={effectiveDate}
         currentTime={effectiveTime}
         expectedPin={
           pinModalStaff ? getStaffPin(activeData, pinModalStaff.id) : ''
         }
+        expectedDailyEarlyCode={getDailyEarlyLeaveCode(effectiveDate, activeData)}
         isTestModeUnlocked={isTestModeUnlocked}
         onClose={() => setPinCheckInStaffId(null)}
         onConfirmCheckIn={handleConfirmStaffCheckIn}
+        onConfirmCheckOut={(checkoutType, checkoutNote) => {
+          if (pinCheckInStaffId) {
+            void handleConfirmStaffCheckOut(
+              pinCheckInStaffId,
+              checkoutType,
+              false,
+              checkoutNote
+            );
+          }
+        }}
       />
 
       <AdminLoginModal
@@ -1506,11 +1964,25 @@ export default function App() {
         onClose={() => setCalendarModalDate(null)}
         onSwitchToToday={() => setCalendarModalDate(effectiveDate)}
         onConfirmStaffCheckIn={handleConfirmStaffCheckInForId}
+        onConfirmStaffCheckOut={(staffId, checkoutType, checkoutNote) => {
+          void handleConfirmStaffCheckOut(
+            staffId,
+            checkoutType,
+            true,
+            checkoutNote
+          );
+        }}
         onAdminAddSchedule={(dateStr) => {
           setEditingScheduleEvent(null);
           setScheduleDefaultDate(dateStr);
           setIsScheduleModalOpen(true);
         }}
+        onOpenChangeStaffPin={(staffId) =>
+          setChangePinModalState({
+            isOpen: true,
+            initialStaffId: staffId || null,
+          })
+        }
       />
 
       <WeeklyScheduleModal
@@ -1555,6 +2027,31 @@ export default function App() {
         policyBanner={getEffectivePolicyBanner(activeData)}
         onClose={() => setIsPolicyBannerModalOpen(false)}
         onSave={handleSavePolicyBanner}
+      />
+
+      <StaffChangePinModal
+        isOpen={changePinModalState.isOpen}
+        data={activeData}
+        initialStaffId={changePinModalState.initialStaffId}
+        onClose={() =>
+          setChangePinModalState({ isOpen: false, initialStaffId: null })
+        }
+        onConfirmChangePin={(staffId, newPin) =>
+          void handleConfirmStaffPin(staffId, newPin, true)
+        }
+      />
+
+      <HistoryResetModal
+        isOpen={isHistoryResetModalOpen}
+        isTestModeUnlocked={isTestModeUnlocked}
+        data={activeData}
+        backupSnapshot={activeBackup}
+        onClose={() => setIsHistoryResetModalOpen(false)}
+        onSaveBackupNow={handleSaveHistoryBackupNow}
+        onConfirmClearHistory={(includeRoster) =>
+          void handleClearHistory(includeRoster)
+        }
+        onConfirmRestoreBackup={() => void handleRestoreHistory()}
       />
 
       {/* Toast Notification */}

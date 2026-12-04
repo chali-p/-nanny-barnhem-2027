@@ -7,15 +7,20 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   ClockAlert,
   Coffee,
   Copy,
   Database,
+  KeyRound,
   Lock,
+  LogIn,
+  LogOut,
   Minus,
   Moon,
   Plus,
   ShieldCheck,
+  Timer,
   Trash2,
   Unlock,
   X,
@@ -52,17 +57,23 @@ import {
   enumerateDateRange,
   evaluateStaffStatus,
   extractDateStrFromTimestamp,
+  formatDurationMinutes,
   formatThaiDate,
   formatThaiDateRange,
   formatTimeUnit,
   formatYearDisplay,
   getActiveStaffList,
+  getCheckInWindowStatus,
+  getCheckoutAvailability,
+  getCheckoutOvertimeStatus,
+  getDailyEarlyLeaveCode,
   getDayNameByLang,
   getDayOfWeek,
   getDaysBetween,
   getStaffDisplayName,
   getStaffEffectiveShift,
   getStaffPin,
+  getStaffPositionLabel,
   getStaffQuotaSummary,
   getStaffShiftForDate,
   getStaffShortDisplayName,
@@ -71,18 +82,25 @@ import {
 import { useLanguage } from '../utils/i18n';
 
 /* -------------------------------------------------------------------------- */
-/* 1. Staff Personal PIN Check-In Modal (with Touch Numeric Keypad)           */
+/* 1. Staff Personal PIN Check-In / Check-Out Modal                           */
 /* -------------------------------------------------------------------------- */
 interface StaffPinModalProps {
   staff: StaffMember | null;
   shift: ShiftDefinition | null;
   replacedForStaff?: StaffMember | null;
   originalShift?: ShiftDefinition | null;
+  existingCheckIn?: CheckInRecord;
+  effectiveDate: string;
   currentTime: string;
   expectedPin: string;
+  expectedDailyEarlyCode: string;
   isTestModeUnlocked: boolean;
   onClose: () => void;
-  onConfirmCheckIn: () => void;
+  onConfirmCheckIn: (earlyApproved?: boolean) => void;
+  onConfirmCheckOut?: (
+    checkoutType: 'REGULAR' | 'EARLY_APPROVED',
+    checkoutNote?: string
+  ) => void;
 }
 
 export function StaffPinModal({
@@ -90,48 +108,136 @@ export function StaffPinModal({
   shift,
   replacedForStaff,
   originalShift,
+  existingCheckIn,
   currentTime,
   expectedPin,
+  expectedDailyEarlyCode,
   isTestModeUnlocked,
   onClose,
   onConfirmCheckIn,
+  onConfirmCheckOut,
 }: StaffPinModalProps) {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
   const [pin, setPin] = useState('');
-  const [error, setError] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isPinUnlocked, setIsPinUnlocked] = useState(false);
+  const [showEarlyCodeForm, setShowEarlyCodeForm] = useState(false);
+  const [earlyCode, setEarlyCode] = useState('');
+  const [earlyCodeError, setEarlyCodeError] = useState<string | null>(null);
+  const [checkoutNote, setCheckoutNote] = useState('');
+  const [checkoutNoteError, setCheckoutNoteError] = useState<string | null>(
+    null
+  );
+  const [showEarlyCheckInForm, setShowEarlyCheckInForm] = useState(false);
 
   useEffect(() => {
     setPin('');
-    setError(false);
-  }, [staff?.id]);
+    setErrorMsg(null);
+    setIsPinUnlocked(false);
+    setShowEarlyCodeForm(false);
+    setEarlyCode('');
+    setEarlyCodeError(null);
+    setCheckoutNote('');
+    setCheckoutNoteError(null);
+    setShowEarlyCheckInForm(false);
+  }, [staff?.id, existingCheckIn?.checkin_time, existingCheckIn?.checkout_time]);
 
   if (!staff || !shift) return null;
 
   const isLate = isShiftLate(shift.start, currentTime);
   const staffDisplayName = getStaffDisplayName(staff, lang);
   const staffBadge = getStaffShortDisplayName(staff, lang);
+  const isCheckedInOnly = Boolean(existingCheckIn && !existingCheckIn.checkout_time);
+  const checkInWindow = getCheckInWindowStatus(shift.start, currentTime);
+  const checkoutAvail = existingCheckIn
+    ? getCheckoutAvailability(existingCheckIn.checkin_time, currentTime)
+    : null;
+  const overtimeStatus = existingCheckIn
+    ? getCheckoutOvertimeStatus(
+        shift.end,
+        existingCheckIn.checkin_time,
+        currentTime
+      )
+    : null;
 
   const handleDigit = (digit: string) => {
-    if (pin.length < 8) {
+    if (showEarlyCodeForm || (showEarlyCheckInForm && isPinUnlocked)) {
+      if (earlyCode.length < 6) {
+        setEarlyCode((prev) => prev + digit);
+        setEarlyCodeError(null);
+      }
+    } else if (pin.length < 8) {
       setPin((prev) => prev + digit);
-      setError(false);
+      setErrorMsg(null);
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleVerifyPin = (e: FormEvent) => {
     e.preventDefault();
+    if (!existingCheckIn && !checkInWindow.isOpen && !showEarlyCheckInForm) {
+      setErrorMsg(
+        isEn
+          ? `Check-in opens 15 minutes before shift start (${checkInWindow.opensAt}).`
+          : `ระบบเปิดให้ลงเวลาเข้างานก่อนเริ่มกะ 15 นาที (${
+              checkInWindow.opensAt ? `${checkInWindow.opensAt} น.` : ''
+            })`
+      );
+      return;
+    }
     if (pin.trim() !== expectedPin) {
-      setError(true);
+      setErrorMsg(
+        isEn
+          ? 'Incorrect PIN. Please try again.'
+          : 'รหัส PIN ส่วนตัวไม่ถูกต้อง กรุณาลองใหม่'
+      );
       setPin('');
       return;
     }
-    onConfirmCheckIn();
+    if (!existingCheckIn) {
+      if (checkInWindow.isOpen) {
+        onConfirmCheckIn(false);
+      } else {
+        setIsPinUnlocked(true);
+        setEarlyCode('');
+        setEarlyCodeError(null);
+      }
+    } else {
+      setIsPinUnlocked(true);
+    }
+  };
+
+  const handleVerifyEarlyCheckIn = (e: FormEvent) => {
+    e.preventDefault();
+    if (earlyCode.trim() !== expectedDailyEarlyCode) {
+      setEarlyCodeError(
+        isEn
+          ? 'Incorrect daily password from Admin.'
+          : 'รหัสผ่านรายวันจากแอดมินไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง'
+      );
+      setEarlyCode('');
+      return;
+    }
+    onConfirmCheckIn(true);
+  };
+
+  const handleVerifyEarlyCheckout = (e: FormEvent) => {
+    e.preventDefault();
+    if (earlyCode.trim() !== expectedDailyEarlyCode) {
+      setEarlyCodeError(
+        isEn
+          ? 'Incorrect daily password from Admin.'
+          : 'รหัสผ่านรายวันจากแอดมินไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง'
+      );
+      setEarlyCode('');
+      return;
+    }
+    onConfirmCheckOut?.('EARLY_APPROVED');
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-sm w-full p-6 border border-slate-200 shadow-xl">
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl max-w-sm w-full p-6 border border-slate-200 shadow-xl my-6">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
             <div
@@ -141,13 +247,17 @@ export function StaffPinModal({
             </div>
             <div>
               <h3 className="font-heading font-bold text-lg text-slate-900">
-                {isEn
+                {isCheckedInOnly
+                  ? isEn
+                    ? `Check Out: ${staffDisplayName}`
+                    : `ลงเวลาออกงาน: ${staffDisplayName}`
+                  : isEn
                   ? `Check In: ${staffDisplayName}`
                   : `ยืนยันตัวตน: ${staffDisplayName}`}
               </h3>
               <p className="text-xs text-slate-500">
-                {getShiftLabel(shift.code, lang)} ·{' '}
-                {isEn ? 'Enter personal PIN' : 'กรอกรหัสผ่านส่วนตัว'}
+                {getStaffPositionLabel(staff, lang)} ·{' '}
+                {getShiftLabel(shift.code, lang)}
               </p>
               {replacedForStaff && (
                 <p className="text-[11px] font-heading font-semibold text-sky-700 mt-0.5">
@@ -179,118 +289,629 @@ export function StaffPinModal({
           </button>
         </div>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4 text-center">
-          <p className="text-xs text-slate-500">
-            {isEn ? 'Check-in time to record' : 'เวลาที่จะบันทึกเข้างาน'}{' '}
-            {isTestModeUnlocked && (
-              <span className="text-violet-700 font-bold">
-                {isEn ? '[Test Time]' : '[เวลาทดสอบ]'}
-              </span>
-            )}
-          </p>
-          <p
-            className={`font-mono-num font-bold text-lg mt-0.5 ${
-              isLate ? 'text-amber-700' : 'text-emerald-700'
-            }`}
-          >
-            {formatTimeUnit(currentTime, lang)} (
-            {isEn
-              ? isLate
-                ? 'Late'
-                : 'On Time'
-              : isLate
-              ? 'เข้างานสาย'
-              : 'เข้างานปกติ'}
-            )
-          </p>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5 text-center">
-              {isEn
-                ? 'Enter your 4-digit personal PIN'
-                : 'กรอกรหัสผ่าน PIN ส่วนตัวของคุณ (4 หลัก)'}
-            </label>
-            <input
-              type="password"
-              value={pin}
-              onChange={(e) => {
-                setPin(e.target.value);
-                setError(false);
-              }}
-              maxLength={8}
-              inputMode="numeric"
-              placeholder="••••"
-              autoFocus
-              className="w-full text-center tracking-[0.5em] text-2xl font-mono-num font-bold bg-slate-50 border-2 border-slate-300 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:bg-white"
-            />
-            {error && (
-              <p className="text-xs text-red-600 font-semibold mt-1.5 text-center">
-                {isEn
-                  ? 'Incorrect PIN. Please try again.'
-                  : 'รหัส PIN ส่วนตัวไม่ถูกต้อง กรุณาลองใหม่'}
+        {!isCheckedInOnly && (
+          <>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4 text-center">
+              <p className="text-xs text-slate-500">
+                {isEn ? 'Check-in time to record' : 'เวลาที่จะบันทึกเข้างาน'}{' '}
+                {isTestModeUnlocked && (
+                  <span className="text-violet-700 font-bold">
+                    {isEn ? '[Test Time]' : '[เวลาทดสอบ]'}
+                  </span>
+                )}
               </p>
-            )}
-          </div>
+              <p
+                className={`font-mono-num font-bold text-lg mt-0.5 ${
+                  !checkInWindow.isOpen
+                    ? 'text-slate-700'
+                    : isLate
+                    ? 'text-amber-700'
+                    : 'text-emerald-700'
+                }`}
+              >
+                {formatTimeUnit(currentTime, lang)}{' '}
+                {checkInWindow.isOpen
+                  ? `(${
+                      isEn
+                        ? isLate
+                          ? 'Late'
+                          : 'On Time'
+                        : isLate
+                        ? 'เข้างานสาย'
+                        : 'เข้างานปกติ'
+                    })`
+                  : ''}
+              </p>
+              {!checkInWindow.isOpen && checkInWindow.opensAt && (
+                <p className="text-xs font-semibold text-amber-700 mt-1">
+                  {isEn
+                    ? `Opens 15 mins before shift at ${checkInWindow.opensAt} (in ${formatDurationMinutes(
+                        checkInWindow.minutesUntilOpen,
+                        'en'
+                      )})`
+                    : `เปิดให้เข้างานก่อนเริ่มกะ 15 นาที เวลา ${checkInWindow.opensAt} น. (อีก ${formatDurationMinutes(
+                        checkInWindow.minutesUntilOpen,
+                        'th'
+                      )})`}
+                </p>
+              )}
+            </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+            {!isPinUnlocked ? (
+              <form onSubmit={handleVerifyPin} className="space-y-4">
+                {!checkInWindow.isOpen && !showEarlyCheckInForm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEarlyCheckInForm(true);
+                      setErrorMsg(null);
+                    }}
+                    className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-heading font-bold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isEn
+                        ? 'Emergency Early Check-In (Use Daily Admin Code)'
+                        : 'เข้างานก่อนเวลาฉุกเฉิน (ใส่รหัสผ่านรายวันจากแอดมิน)'}
+                    </span>
+                  </button>
+                )}
+
+                {showEarlyCheckInForm && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-center">
+                    <p className="text-xs font-heading font-bold text-amber-900">
+                      {isEn
+                        ? 'Step 1: Verify your personal PIN, then enter the daily Admin code'
+                        : 'ขั้นตอนที่ 1: ใส่รหัส PIN ส่วนตัว แล้วใส่รหัสผ่านรายวันจากแอดมิน'}
+                    </p>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5 text-center">
+                    {isEn
+                      ? 'Enter your 4-digit personal PIN'
+                      : 'กรอกรหัสผ่าน PIN ส่วนตัวของคุณ (4 หลัก)'}
+                  </label>
+                  <input
+                    type="password"
+                    value={pin}
+                    onChange={(e) => {
+                      setPin(e.target.value);
+                      setErrorMsg(null);
+                    }}
+                    maxLength={8}
+                    inputMode="numeric"
+                    placeholder="••••"
+                    autoFocus
+                    className="w-full text-center tracking-[0.5em] text-2xl font-mono-num font-bold bg-slate-50 border-2 border-slate-300 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:bg-white"
+                  />
+                  {errorMsg && (
+                    <p className="text-xs text-red-600 font-semibold mt-1.5 text-center">
+                      {errorMsg}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => handleDigit(d)}
+                      className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
+                    >
+                      {d}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPin('');
+                      setErrorMsg(null);
+                    }}
+                    className="py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 font-heading font-semibold text-xs text-rose-700 transition-colors"
+                  >
+                    {isEn ? 'Clear' : 'ล้าง'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDigit('0')}
+                    className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
+                  >
+                    0
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPin((prev) => prev.slice(0, -1));
+                      setErrorMsg(null);
+                    }}
+                    className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-heading font-semibold text-xs text-slate-700 transition-colors"
+                  >
+                    {isEn ? 'Del' : 'ลบ'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="w-1/3 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-heading font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {isEn ? 'Cancel' : 'ยกเลิก'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!checkInWindow.isOpen && !showEarlyCheckInForm}
+                    className="w-2/3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-heading font-bold text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    {checkInWindow.isOpen ? (
+                      <LogIn className="w-4 h-4 shrink-0" />
+                    ) : showEarlyCheckInForm ? (
+                      <Unlock className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Lock className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {checkInWindow.isOpen
+                        ? isEn
+                          ? 'Check In Now'
+                          : 'ยืนยันเข้างาน'
+                        : showEarlyCheckInForm
+                        ? isEn
+                          ? 'Next: Daily Code'
+                          : 'ถัดไป: ใส่รหัสแอดมิน'
+                        : isEn
+                        ? `Opens ${checkInWindow.opensAt}`
+                        : `เปิด ${checkInWindow.opensAt} น.`}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form
+                onSubmit={handleVerifyEarlyCheckIn}
+                className="space-y-3 bg-amber-50/80 border border-amber-200 rounded-xl p-4"
+              >
+                <p className="text-xs font-heading font-bold text-amber-900 text-center">
+                  {isEn
+                    ? 'Step 2: Enter today’s daily password from Admin to unlock emergency early check-in:'
+                    : 'ขั้นตอนที่ 2: กรอกรหัสผ่านรายวันจากแอดมิน เพื่อปลดล็อกเข้างานก่อนเวลาฉุกเฉิน:'}
+                </p>
+                <input
+                  type="password"
+                  value={earlyCode}
+                  onChange={(e) => {
+                    setEarlyCode(e.target.value);
+                    setEarlyCodeError(null);
+                  }}
+                  maxLength={6}
+                  inputMode="numeric"
+                  placeholder="••••"
+                  autoFocus
+                  className="w-full text-center tracking-[0.5em] text-xl font-mono-num font-bold bg-white border-2 border-amber-300 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                {earlyCodeError && (
+                  <p className="text-xs text-red-600 font-semibold text-center">
+                    {earlyCodeError}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => handleDigit(d)}
+                      className="py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 font-mono-num font-bold text-base text-slate-800"
+                    >
+                      {d}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEarlyCode('');
+                      setEarlyCodeError(null);
+                    }}
+                    className="py-2 rounded-lg bg-amber-100 hover:bg-amber-200 font-heading font-semibold text-xs text-amber-900"
+                  >
+                    {isEn ? 'Clear' : 'ล้าง'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDigit('0')}
+                    className="py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 font-mono-num font-bold text-base text-slate-800"
+                  >
+                    0
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEarlyCode((prev) => prev.slice(0, -1));
+                      setEarlyCodeError(null);
+                    }}
+                    className="py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 font-heading font-semibold text-xs text-slate-700"
+                  >
+                    {isEn ? 'Del' : 'ลบ'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPinUnlocked(false);
+                      setPin('');
+                      setEarlyCode('');
+                      setEarlyCodeError(null);
+                    }}
+                    className="w-1/3 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-heading font-semibold text-xs whitespace-nowrap"
+                  >
+                    {isEn ? 'Back' : 'ย้อนกลับ'}
+                  </button>
+                  <button
+                    type="submit"
+                    className="w-2/3 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-heading font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <LogIn className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isEn
+                        ? 'Unlock & Check In'
+                        : 'ปลดล็อกและเข้างาน'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </>
+        )}
+
+        {isCheckedInOnly && existingCheckIn && checkoutAvail && !isPinUnlocked && (
+          <form onSubmit={handleVerifyPin} className="space-y-4">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-center space-y-1">
+              <p className="text-xs text-slate-500">
+                {isEn ? 'Checked in at' : 'เวลาเข้างานวันนี้'}:{' '}
+                <span className="font-mono-num font-bold text-emerald-700">
+                  {formatTimeUnit(existingCheckIn.checkin_time, lang)}
+                </span>
+              </p>
+              <p className="text-xs text-slate-600">
+                {checkoutAvail.canRegularCheckout
+                  ? isEn
+                    ? '8-hour shift completed. Enter your PIN to check out.'
+                    : 'ครบเวลาทำงาน 8 ชั่วโมงแล้ว กรอกรหัส PIN เพื่อออกงาน'
+                  : isEn
+                  ? `${formatDurationMinutes(
+                      checkoutAvail.remainingMinutes,
+                      'en'
+                    )} remaining until regular check-out (${checkoutAvail.targetTime})`
+                  : `เหลือเวลาอีก ${formatDurationMinutes(
+                      checkoutAvail.remainingMinutes,
+                      'th'
+                    )} จะออกงานปกติได้ (${formatTimeUnit(
+                      checkoutAvail.targetTime,
+                      'th'
+                    )})`}
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5 text-center">
+                {isEn
+                  ? 'Enter your personal PIN to continue'
+                  : 'กรอกรหัสผ่าน PIN ส่วนตัวของคุณ (4 หลัก)'}
+              </label>
+              <input
+                type="password"
+                value={pin}
+                onChange={(e) => {
+                  setPin(e.target.value);
+                  setErrorMsg(null);
+                }}
+                maxLength={8}
+                inputMode="numeric"
+                placeholder="••••"
+                autoFocus
+                className="w-full text-center tracking-[0.5em] text-2xl font-mono-num font-bold bg-slate-50 border-2 border-slate-300 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-rose-500 focus:bg-white"
+              />
+              {errorMsg && (
+                <p className="text-xs text-red-600 font-semibold mt-1.5 text-center">
+                  {errorMsg}
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => handleDigit(d)}
+                  className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
+                >
+                  {d}
+                </button>
+              ))}
               <button
-                key={d}
                 type="button"
-                onClick={() => handleDigit(d)}
+                onClick={() => {
+                  setPin('');
+                  setErrorMsg(null);
+                }}
+                className="py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 font-heading font-semibold text-xs text-rose-700 transition-colors"
+              >
+                {isEn ? 'Clear' : 'ล้าง'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDigit('0')}
                 className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
               >
-                {d}
+                0
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                setPin('');
-                setError(false);
-              }}
-              className="py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 font-heading font-semibold text-xs text-rose-700 transition-colors"
-            >
-              {isEn ? 'Clear' : 'ล้าง'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDigit('0')}
-              className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
-            >
-              0
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPin((prev) => prev.slice(0, -1));
-                setError(false);
-              }}
-              className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-heading font-semibold text-xs text-slate-700 transition-colors"
-            >
-              {isEn ? 'Del' : 'ลบ'}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPin((prev) => prev.slice(0, -1));
+                  setErrorMsg(null);
+                }}
+                className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-heading font-semibold text-xs text-slate-700 transition-colors"
+              >
+                {isEn ? 'Del' : 'ลบ'}
+              </button>
+            </div>
 
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-1/3 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-heading font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
-            >
-              {isEn ? 'Cancel' : 'ยกเลิก'}
-            </button>
-            <button
-              type="submit"
-              className="w-2/3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-bold text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Lock className="w-4 h-4 shrink-0" />
-              <span>{isEn ? 'Confirm & Lock' : 'ยืนยันและล็อกเวลา'}</span>
-            </button>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-1/3 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-heading font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+              >
+                {isEn ? 'Cancel' : 'ยกเลิก'}
+              </button>
+              <button
+                type="submit"
+                className="w-2/3 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-heading font-bold text-sm transition-colors whitespace-nowrap shrink-0"
+              >
+                {isEn ? 'Unlock Check-Out' : 'ยืนยันรหัสส่วนตัว'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {isCheckedInOnly && existingCheckIn && checkoutAvail && isPinUnlocked && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <div>
+                <p className="text-[11px] text-slate-500">
+                  {isEn ? 'Checked In' : 'เวลาเข้างานจริง'}
+                </p>
+                <p className="font-mono-num font-bold text-base text-emerald-700 mt-0.5">
+                  {formatTimeUnit(existingCheckIn.checkin_time, lang)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500">
+                  {isEn ? '8-Hr Target Out' : 'ออกงาน (ครบ 8 ชม.)'}
+                </p>
+                <p className="font-mono-num font-bold text-base text-slate-900 mt-0.5">
+                  {formatTimeUnit(checkoutAvail.targetTime, lang)}
+                </p>
+              </div>
+            </div>
+
+            {checkoutAvail.canRegularCheckout ? (
+              <div className="space-y-3">
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-center">
+                  <p className="text-xs font-heading font-bold text-emerald-800">
+                    {isEn
+                      ? `8 hours completed! Current time: ${formatTimeUnit(
+                          currentTime,
+                          'en'
+                        )}`
+                      : `ทำงานครบ 8 ชั่วโมงแล้ว · เวลาปัจจุบัน ${formatTimeUnit(
+                          currentTime,
+                          'th'
+                        )}`}
+                  </p>
+                </div>
+
+                {overtimeStatus?.isOverOneHourPastShiftEnd && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+                    <label className="block text-xs font-heading font-bold text-amber-900">
+                      {isEn
+                        ? `Check-Out Note (Over 1 hr past shift end ${overtimeStatus.shiftEndTime})`
+                        : `หมายเหตุออกงาน (หลังเวลาเลิกงาน ${overtimeStatus.shiftEndTime} น. เกิน 1 ชม.)`}
+                      <span className="text-red-600"> *</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={checkoutNote}
+                      onChange={(e) => {
+                        setCheckoutNote(e.target.value);
+                        setCheckoutNoteError(null);
+                      }}
+                      placeholder={
+                        isEn
+                          ? 'Reason (e.g. stayed late with child, forgot to tap out)...'
+                          : 'ระบุสาเหตุ เช่น อยู่ดูแลน้องต่อ, ลืมกดออกงาน...'
+                      }
+                      className="w-full bg-white border border-amber-300 rounded-lg px-3 py-2 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    {checkoutNoteError && (
+                      <p className="text-xs font-semibold text-red-600">
+                        {checkoutNoteError}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (
+                      overtimeStatus?.isOverOneHourPastShiftEnd &&
+                      !checkoutNote.trim()
+                    ) {
+                      setCheckoutNoteError(
+                        isEn
+                          ? 'Please enter a note because check-out is over 1 hour past shift end.'
+                          : 'กรุณาใส่หมายเหตุเนื่องจากออกงานหลังเวลาเลิกกะเกิน 1 ชั่วโมง'
+                      );
+                      return;
+                    }
+                    onConfirmCheckOut?.(
+                      'REGULAR',
+                      checkoutNote.trim() || undefined
+                    );
+                  }}
+                  className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-bold text-sm transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>{isEn ? 'Check Out Now' : 'กดออกงาน'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-center space-y-1">
+                  <p className="text-xs font-heading font-bold text-amber-900 flex items-center justify-center gap-1.5">
+                    <Timer className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      {isEn
+                        ? '8-Hour Countdown Active'
+                        : 'กำลังนับเวลาครบ 8 ชั่วโมง'}
+                    </span>
+                  </p>
+                  <p className="text-sm font-mono-num font-bold text-amber-800">
+                    {isEn
+                      ? `${formatDurationMinutes(
+                          checkoutAvail.remainingMinutes,
+                          'en'
+                        )} remaining`
+                      : `เหลืออีก ${formatDurationMinutes(
+                          checkoutAvail.remainingMinutes,
+                          'th'
+                        )}`}
+                  </p>
+                  <p className="text-[11px] text-amber-700">
+                    {isEn
+                      ? 'The Check Out button unlocks after 8 full working hours.'
+                      : 'ปุ่มออกงานปกติจะเปิดให้กดเมื่อครบ 8 ชั่วโมง'}
+                  </p>
+                </div>
+
+                {!showEarlyCodeForm ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEarlyCodeForm(true);
+                      setEarlyCode('');
+                      setEarlyCodeError(null);
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-heading font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <KeyRound className="w-4 h-4 shrink-0" />
+                    <span>
+                      {isEn
+                        ? 'Urgent Errand / Early Check-Out'
+                        : 'มีธุระ / ขอออกงานก่อนเวลา (ใส่รหัสแอดมิน)'}
+                    </span>
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={handleVerifyEarlyCheckout}
+                    className="space-y-3 bg-rose-50/70 border border-rose-200 rounded-xl p-3.5"
+                  >
+                    <label className="block text-xs font-bold text-rose-900 text-center">
+                      {isEn
+                        ? 'Enter Daily Early Check-Out Code from Admin'
+                        : 'กรอกรหัสผ่านรายวันจากแอดมินเพื่อออกงานก่อนเวลา'}
+                    </label>
+                    <input
+                      type="password"
+                      value={earlyCode}
+                      onChange={(e) => {
+                        setEarlyCode(e.target.value);
+                        setEarlyCodeError(null);
+                      }}
+                      maxLength={6}
+                      inputMode="numeric"
+                      placeholder="••••"
+                      autoFocus
+                      className="w-full text-center tracking-[0.5em] text-xl font-mono-num font-bold bg-white border-2 border-rose-300 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                    {earlyCodeError && (
+                      <p className="text-xs text-red-600 font-semibold text-center">
+                        {earlyCodeError}
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => handleDigit(d)}
+                          className="py-2 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 font-mono-num font-bold text-base text-slate-800 transition-colors"
+                        >
+                          {d}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEarlyCode('');
+                          setEarlyCodeError(null);
+                        }}
+                        className="py-2 rounded-lg bg-rose-100 hover:bg-rose-200 font-heading font-semibold text-xs text-rose-700"
+                      >
+                        {isEn ? 'Clear' : 'ล้าง'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDigit('0')}
+                        className="py-2 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 font-mono-num font-bold text-base text-slate-800"
+                      >
+                        0
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEarlyCode((prev) => prev.slice(0, -1));
+                          setEarlyCodeError(null);
+                        }}
+                        className="py-2 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 font-heading font-semibold text-xs text-slate-700"
+                      >
+                        {isEn ? 'Del' : 'ลบ'}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowEarlyCodeForm(false)}
+                        className="w-1/3 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-heading font-semibold text-xs whitespace-nowrap"
+                      >
+                        {isEn ? 'Back' : 'ย้อนกลับ'}
+                      </button>
+                      <button
+                        type="submit"
+                        className="w-2/3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-heading font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <LogOut className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isEn ? 'Confirm Early Out' : 'ยืนยันออกงานก่อนเวลา'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
           </div>
-        </form>
+        )}
       </div>
     </div>
   );
@@ -415,7 +1036,13 @@ interface AdminEditModalProps {
   existingCheckIn?: CheckInRecord;
   existingLeave?: LeaveRecord;
   onClose: () => void;
-  onSaveWorkTime: (timeVal: string, statusVal: 'ON_TIME' | 'LATE') => void;
+  onSaveWorkTime: (
+    timeVal: string,
+    statusVal: 'ON_TIME' | 'LATE',
+    checkoutTime?: string,
+    checkoutType?: 'REGULAR' | 'EARLY_APPROVED',
+    checkoutNote?: string
+  ) => void;
   onSaveLeaveRecord: (leaveType: LeaveTypeId, note: string) => void;
   onDeleteDayRecord: () => void;
 }
@@ -436,6 +1063,11 @@ export function AdminEditModal({
   const [mode, setMode] = useState<'WORK' | 'LEAVE'>('LEAVE');
   const [timeVal, setTimeVal] = useState('09:00');
   const [statusVal, setStatusVal] = useState<'ON_TIME' | 'LATE'>('ON_TIME');
+  const [checkoutTimeVal, setCheckoutTimeVal] = useState('');
+  const [checkoutTypeVal, setCheckoutTypeVal] = useState<
+    'REGULAR' | 'EARLY_APPROVED'
+  >('REGULAR');
+  const [checkoutNoteVal, setCheckoutNoteVal] = useState('');
   const [leaveType, setLeaveType] = useState<LeaveTypeId>('ANNUAL');
   const [note, setNote] = useState('');
 
@@ -443,6 +1075,9 @@ export function AdminEditModal({
     if (!staff || !shift) return;
     setTimeVal(existingCheckIn?.checkin_time || shift.start || '09:00');
     setStatusVal(existingCheckIn?.status || 'ON_TIME');
+    setCheckoutTimeVal(existingCheckIn?.checkout_time || '');
+    setCheckoutTypeVal(existingCheckIn?.checkout_type || 'REGULAR');
+    setCheckoutNoteVal(existingCheckIn?.checkout_note || '');
     setLeaveType(existingLeave?.leave_type || 'ANNUAL');
     setNote(existingLeave?.note || '');
     if (existingLeave) {
@@ -493,7 +1128,7 @@ export function AdminEditModal({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {isEn ? '1. Edit Check-in Time' : '1. บันทึก/แก้ไขเวลาเข้างาน'}
+              {isEn ? '1. Edit Check-in / Out' : '1. บันทึก/แก้ไขเวลาเข้า-ออกงาน'}
             </button>
             <button
               type="button"
@@ -510,37 +1145,109 @@ export function AdminEditModal({
 
           {mode === 'WORK' ? (
             <div className="space-y-3 bg-emerald-50/40 border border-emerald-200 p-4 rounded-xl">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isEn ? 'Check-in time' : 'เวลาเข้างาน'}
+                  </label>
+                  <input
+                    type="time"
+                    value={timeVal}
+                    onChange={(e) => setTimeVal(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3.5 py-2.5 text-base font-mono-num font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isEn ? 'Attendance Status' : 'สถานะการเข้างาน'}
+                  </label>
+                  <select
+                    value={statusVal}
+                    onChange={(e) =>
+                      setStatusVal(e.target.value as 'ON_TIME' | 'LATE')
+                    }
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="ON_TIME">
+                      {isEn ? 'On Time' : 'มาทำงานปกติ (On Time)'}
+                    </option>
+                    <option value="LATE">
+                      {isEn ? 'Late' : 'เข้างานสาย (Late)'}
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-emerald-200/60">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isEn
+                      ? 'Check-out time (optional)'
+                      : 'เวลาออกงาน (เว้นว่างถ้ายังไม่ออก)'}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="time"
+                      value={checkoutTimeVal}
+                      onChange={(e) => setCheckoutTimeVal(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono-num font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    {checkoutTimeVal && (
+                      <button
+                        type="button"
+                        onClick={() => setCheckoutTimeVal('')}
+                        className="px-2 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-500 hover:text-red-600"
+                        title={isEn ? 'Clear check-out' : 'ล้างเวลาออกงาน'}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isEn ? 'Check-out Type' : 'ประเภทการออกงาน'}
+                  </label>
+                  <select
+                    value={checkoutTypeVal}
+                    onChange={(e) =>
+                      setCheckoutTypeVal(
+                        e.target.value as 'REGULAR' | 'EARLY_APPROVED'
+                      )
+                    }
+                    disabled={!checkoutTimeVal}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50"
+                  >
+                    <option value="REGULAR">
+                      {isEn ? 'Regular (8 hrs)' : 'ออกงานปกติ (ครบ 8 ชม.)'}
+                    </option>
+                    <option value="EARLY_APPROVED">
+                      {isEn
+                        ? 'Early (Admin Approved)'
+                        : 'ออกก่อนเวลา (อนุมัติแล้ว)'}
+                    </option>
+                  </select>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   {isEn
-                    ? 'Check-in time (e.g. 05:30 or 15:00)'
-                    : 'เวลาเข้างานที่ต้องการบันทึก (เช่น 05:30 หรือ 15:00)'}
+                    ? 'Check-out Note (optional)'
+                    : 'หมายเหตุการออกงาน (ถ้ามี)'}
                 </label>
                 <input
-                  type="time"
-                  value={timeVal}
-                  onChange={(e) => setTimeVal(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded-lg px-3.5 py-2.5 text-base font-mono-num font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {isEn ? 'Attendance Status' : 'สถานะการเข้างาน'}
-                </label>
-                <select
-                  value={statusVal}
-                  onChange={(e) =>
-                    setStatusVal(e.target.value as 'ON_TIME' | 'LATE')
+                  type="text"
+                  value={checkoutNoteVal}
+                  onChange={(e) => setCheckoutNoteVal(e.target.value)}
+                  disabled={!checkoutTimeVal}
+                  placeholder={
+                    isEn
+                      ? 'e.g. Overtime care / forgot to tap out on time...'
+                      : 'เช่น อยู่ดูแลน้องต่อ / ลืมกดออกงานตรงเวลา...'
                   }
-                  className="w-full bg-white border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value="ON_TIME">
-                    {isEn ? 'On Time' : 'มาทำงานปกติ (On Time)'}
-                  </option>
-                  <option value="LATE">
-                    {isEn ? 'Late' : 'เข้างานสาย (Late)'}
-                  </option>
-                </select>
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3.5 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50"
+                />
               </div>
 
               <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
@@ -556,10 +1263,20 @@ export function AdminEditModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSaveWorkTime(timeVal || '09:00', statusVal)}
+                  onClick={() =>
+                    onSaveWorkTime(
+                      timeVal || '09:00',
+                      statusVal,
+                      checkoutTimeVal || undefined,
+                      checkoutTimeVal ? checkoutTypeVal : undefined,
+                      checkoutTimeVal
+                        ? checkoutNoteVal.trim() || undefined
+                        : undefined
+                    )
+                  }
                   className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-bold text-sm transition-colors"
                 >
-                  {isEn ? 'Save Check-in' : 'บันทึกเวลาเข้างาน'}
+                  {isEn ? 'Save Time Entry' : 'บันทึกเวลาเข้า-ออกงาน'}
                 </button>
               </div>
             </div>
@@ -576,11 +1293,11 @@ export function AdminEditModal({
                     ? `This is their weekly off day (${getDayNameByLang(
                         staff.offDayIndex,
                         'en'
-                      )}). The 25-day quota will not be deducted.`
+                      )}). The 30-day quota will not be deducted.`
                     : `วันนี้ตรงกับวันหยุดประจำสัปดาห์ (${getDayNameByLang(
                         staff.offDayIndex,
                         'th'
-                      )}) ระบบจะไม่หักโควตา 25 วันหลัก`}
+                      )}) ระบบจะไม่หักโควตา 30 วันหลัก`}
                 </p>
               )}
               <div className="grid grid-cols-1 gap-2">
@@ -946,13 +1663,13 @@ export function PromptDialog({
                   <>
                     Set annual base leave quota for{' '}
                     <span className="font-bold text-slate-900">{staffName}</span>{' '}
-                    (standard 25 days):
+                    (standard 30 days):
                   </>
                 ) : (
                   <>
                     กำหนดจำนวนวันหยุดตั้งต้นประจำปี 2027 สำหรับ{' '}
                     <span className="font-bold text-slate-900">{staffName}</span>{' '}
-                    (ค่ามาตรฐาน 25 วัน):
+                    (ค่ามาตรฐาน 30 วัน):
                   </>
                 )}
               </p>
@@ -1393,7 +2110,7 @@ export function ScheduleEventModal({
 }
 
 /* -------------------------------------------------------------------------- */
-/* 7. Calendar Date Tap Check-In & Day Schedule Modal                         */
+/* 7. Calendar Date Tap Check-In/Out (PIN-first) & Day Schedule Modal         */
 /* -------------------------------------------------------------------------- */
 interface CalendarDayPinModalProps {
   dateStr: string | null;
@@ -1404,8 +2121,18 @@ interface CalendarDayPinModalProps {
   data: AppDataState;
   onClose: () => void;
   onSwitchToToday: () => void;
-  onConfirmStaffCheckIn: (staffId: StaffId) => void;
+  onConfirmStaffCheckIn: (
+    staffId: StaffId,
+    keepModalOpen?: boolean,
+    earlyApproved?: boolean
+  ) => void;
+  onConfirmStaffCheckOut?: (
+    staffId: StaffId,
+    checkoutType: 'REGULAR' | 'EARLY_APPROVED',
+    checkoutNote?: string
+  ) => void;
   onAdminAddSchedule?: (dateStr: string) => void;
+  onOpenChangeStaffPin?: (staffId?: StaffId) => void;
 }
 
 export function CalendarDayPinModal({
@@ -1418,56 +2145,52 @@ export function CalendarDayPinModal({
   onClose,
   onSwitchToToday,
   onConfirmStaffCheckIn,
+  onConfirmStaffCheckOut,
   onAdminAddSchedule,
+  onOpenChangeStaffPin,
 }: CalendarDayPinModalProps) {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
   const activeStaff = getActiveStaffList(data);
 
-  const [selectedStaffId, setSelectedStaffId] = useState<StaffId | null>(null);
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [matchedStaffCandidates, setMatchedStaffCandidates] = useState<
+    StaffMember[]
+  >([]);
+  const [authenticatedStaffId, setAuthenticatedStaffId] =
+    useState<StaffId | null>(null);
+
+  const [showEarlyCheckinForm, setShowEarlyCheckinForm] = useState(false);
+  const [earlyCheckinCodeInput, setEarlyCheckinCodeInput] = useState('');
+  const [earlyCheckinError, setEarlyCheckinError] = useState<string | null>(
+    null
+  );
+  const [showEarlyCheckoutForm, setShowEarlyCheckoutForm] = useState(false);
+  const [earlyCodeInput, setEarlyCodeInput] = useState('');
+  const [earlyCodeError, setEarlyCodeError] = useState<string | null>(null);
+  const [checkoutNote, setCheckoutNote] = useState('');
+  const [checkoutNoteError, setCheckoutNoteError] = useState<string | null>(
+    null
+  );
 
   const isToday = dateStr === effectiveDate;
-
-  const staffStatuses = dateStr
-    ? activeStaff.map((staff) => {
-        const evalRes = evaluateStaffStatus(
-          staff,
-          dateStr,
-          effectiveTime,
-          effectiveDate,
-          data
-        );
-        return {
-          staff,
-          evalRes,
-          shift: evalRes.shift,
-        };
-      })
-    : [];
-
-  const availableStaff = staffStatuses.filter(
-    ({ evalRes }) =>
-      evalRes.state === 'WAITING_CHECKIN' || evalRes.state === 'MISSING_ALERT'
-  );
 
   useEffect(() => {
     if (!dateStr) return;
     setPin('');
     setErrorMsg(null);
-    const firstAvailable = activeStaff.find((staff) => {
-      const res = evaluateStaffStatus(
-        staff,
-        dateStr,
-        effectiveTime,
-        effectiveDate,
-        data
-      );
-      return res.state === 'WAITING_CHECKIN' || res.state === 'MISSING_ALERT';
-    });
-    setSelectedStaffId(firstAvailable ? firstAvailable.id : null);
-  }, [dateStr, effectiveDate, effectiveTime, data, activeStaff]);
+    setMatchedStaffCandidates([]);
+    setAuthenticatedStaffId(null);
+    setShowEarlyCheckinForm(false);
+    setEarlyCheckinCodeInput('');
+    setEarlyCheckinError(null);
+    setShowEarlyCheckoutForm(false);
+    setEarlyCodeInput('');
+    setEarlyCodeError(null);
+    setCheckoutNote('');
+    setCheckoutNoteError(null);
+  }, [dateStr]);
 
   if (!dateStr) return null;
 
@@ -1476,32 +2199,127 @@ export function CalendarDayPinModal({
     .filter((ev) => ev.start_date <= dateStr && dateStr <= ev.end_date)
     .sort((a, b) => a.start_date.localeCompare(b.start_date));
 
-  const activeSelected = staffStatuses.find(
-    ({ staff }) => staff.id === selectedStaffId
-  );
+  const staffStatuses = activeStaff.map((staff) => {
+    const evalRes = evaluateStaffStatus(
+      staff,
+      dateStr,
+      effectiveTime,
+      effectiveDate,
+      data
+    );
+    return {
+      staff,
+      evalRes,
+      shift: evalRes.shift,
+    };
+  });
+
+  const authenticatedEntry = authenticatedStaffId
+    ? staffStatuses.find(({ staff }) => staff.id === authenticatedStaffId) ||
+      null
+    : null;
 
   const handleDigit = (digit: string) => {
-    if (pin.length < 8) {
+    if (showEarlyCheckinForm) {
+      if (earlyCheckinCodeInput.length < 6) {
+        setEarlyCheckinCodeInput((prev) => prev + digit);
+        setEarlyCheckinError(null);
+      }
+    } else if (showEarlyCheckoutForm) {
+      if (earlyCodeInput.length < 6) {
+        setEarlyCodeInput((prev) => prev + digit);
+        setEarlyCodeError(null);
+      }
+    } else if (pin.length < 8) {
       setPin((prev) => prev + digit);
       setErrorMsg(null);
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handlePinSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!isToday || !selectedStaffId || !activeSelected) return;
-    const expectedPin = getStaffPin(data, selectedStaffId);
-    const sName = getStaffDisplayName(activeSelected.staff, lang);
-    if (pin.trim() !== expectedPin) {
+    if (!isToday) return;
+    const cleanPin = pin.trim();
+    if (!cleanPin) {
+      setErrorMsg(
+        isEn ? 'Please enter your personal PIN.' : 'กรุณากรอกรหัสผ่าน PIN'
+      );
+      return;
+    }
+
+    const matches = activeStaff.filter((s) => getStaffPin(data, s.id) === cleanPin);
+    if (matches.length === 0) {
       setErrorMsg(
         isEn
-          ? `Incorrect PIN for ${sName}. Please try again.`
-          : `รหัส PIN ส่วนตัวของ${sName} ไม่ถูกต้อง กรุณาลองใหม่`
+          ? 'Incorrect PIN. Please try again.'
+          : 'รหัสผ่าน PIN ไม่ถูกต้อง กรุณาลองใหม่'
       );
       setPin('');
       return;
     }
-    onConfirmStaffCheckIn(selectedStaffId);
+
+    if (matches.length === 1) {
+      setAuthenticatedStaffId(matches[0].id);
+      setMatchedStaffCandidates([]);
+      setPin('');
+      setErrorMsg(null);
+    } else {
+      setMatchedStaffCandidates(matches);
+      setErrorMsg(null);
+    }
+  };
+
+  const handleResetToPinStep = () => {
+    setAuthenticatedStaffId(null);
+    setMatchedStaffCandidates([]);
+    setPin('');
+    setErrorMsg(null);
+    setShowEarlyCheckinForm(false);
+    setEarlyCheckinCodeInput('');
+    setEarlyCheckinError(null);
+    setShowEarlyCheckoutForm(false);
+    setEarlyCodeInput('');
+    setEarlyCodeError(null);
+    setCheckoutNote('');
+    setCheckoutNoteError(null);
+  };
+
+  const handleEarlyCheckinSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!authenticatedEntry) return;
+    const expectedDaily = getDailyEarlyLeaveCode(effectiveDate, data);
+    if (earlyCheckinCodeInput.trim() !== expectedDaily) {
+      setEarlyCheckinError(
+        isEn
+          ? 'Incorrect daily password from Admin.'
+          : 'รหัสผ่านรายวันจากแอดมินไม่ถูกต้อง กรุณาตรวจสอบกับแอดมิน'
+      );
+      setEarlyCheckinCodeInput('');
+      return;
+    }
+    onConfirmStaffCheckIn(authenticatedEntry.staff.id, true, true);
+    setShowEarlyCheckinForm(false);
+    setEarlyCheckinCodeInput('');
+    setEarlyCheckinError(null);
+  };
+
+  const handleEarlyCheckoutSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!authenticatedEntry) return;
+    const expectedDaily = getDailyEarlyLeaveCode(effectiveDate, data);
+    if (earlyCodeInput.trim() !== expectedDaily) {
+      setEarlyCodeError(
+        isEn
+          ? 'Incorrect daily password from Admin.'
+          : 'รหัสผ่านรายวันจากแอดมินไม่ถูกต้อง กรุณาตรวจสอบกับแอดมิน'
+      );
+      setEarlyCodeInput('');
+      return;
+    }
+    onConfirmStaffCheckOut?.(authenticatedEntry.staff.id, 'EARLY_APPROVED');
+    setShowEarlyCheckoutForm(false);
+    setEarlyCodeInput('');
+    setEarlyCodeError(null);
   };
 
   return (
@@ -1512,8 +2330,8 @@ export function CalendarDayPinModal({
             <p className="text-xs font-heading font-semibold text-rose-600">
               {isToday
                 ? isEn
-                  ? 'Daily Check-In'
-                  : 'ลงเวลาเข้างานประจำวัน'
+                  ? 'Daily Timecard (PIN)'
+                  : 'ลงเวลาเข้า-ออกงานประจำวัน'
                 : dateStr > effectiveDate
                 ? isEn
                   ? 'Upcoming Shifts & Schedule'
@@ -1536,7 +2354,7 @@ export function CalendarDayPinModal({
           </button>
         </div>
 
-        {eventsOnDay.length > 0 && (
+        {eventsOnDay.length > 0 && !isToday && (
           <div className="mt-3 space-y-1.5">
             {eventsOnDay.map((ev) => {
               const cat =
@@ -1563,256 +2381,854 @@ export function CalendarDayPinModal({
         )}
 
         {isToday ? (
-          <div className="mt-4 space-y-4">
-            <div>
-              <p className="text-xs font-bold text-slate-700 mb-2">
-                {isEn
-                  ? '1. Select your name to check in:'
-                  : '1. เลือกชื่อของคุณเพื่อกดลงเวลา:'}
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {staffStatuses.map(({ staff, evalRes, shift }) => {
-                  const canCheckIn =
-                    evalRes.state === 'WAITING_CHECKIN' ||
-                    evalRes.state === 'MISSING_ALERT';
-                  const isSelected = selectedStaffId === staff.id;
-                  const isNightWatch = staff.nightWatchDays.includes(dayOfWeek);
-                  const { baseQuota, remainingQuota } = getStaffQuotaSummary(
-                    data,
-                    staff,
-                    Number(effectiveDate.slice(0, 4))
-                  );
-                  const sName = getStaffDisplayName(staff, lang);
-                  const sBadge = getStaffShortDisplayName(staff, lang);
-                  const shiftLabel = getShiftLabel(shift.code, lang);
+          !authenticatedEntry ? (
+            /* STEP 1: PIN ENTRY ONLY */
+            <div className="mt-4 space-y-4">
+              {matchedStaffCandidates.length > 1 ? (
+                <div className="space-y-3">
+                  <p className="text-xs font-bold text-slate-700 text-center">
+                    {isEn
+                      ? 'Multiple staff share this PIN. Select your name:'
+                      : 'พบพนักงานที่ใช้รหัส PIN นี้หลายคน กรุณาเลือกชื่อของคุณ:'}
+                  </p>
+                  <div className="grid grid-cols-1 gap-2">
+                    {matchedStaffCandidates.map((cand) => (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        onClick={() => {
+                          setAuthenticatedStaffId(cand.id);
+                          setMatchedStaffCandidates([]);
+                          setPin('');
+                        }}
+                        className="p-3 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 flex items-center gap-3 text-left transition-colors"
+                      >
+                        <span
+                          className={`w-9 h-9 rounded-lg ${cand.avatarBgClass} text-white font-heading font-bold text-xs flex items-center justify-center shrink-0`}
+                        >
+                          {getStaffShortDisplayName(cand, lang)}
+                        </span>
+                        <span className="font-heading font-bold text-sm text-slate-900">
+                          {getStaffDisplayName(cand, lang)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleResetToPinStep}
+                    className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-heading font-semibold text-xs"
+                  >
+                    {isEn ? 'Back to PIN' : 'กลับไปใส่รหัสใหม่'}
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handlePinSubmit} className="space-y-4">
+                  <div className="text-center space-y-1">
+                    <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+                      <KeyRound className="w-5 h-5" />
+                    </div>
+                    <p className="font-heading font-bold text-sm text-slate-900 pt-1">
+                      {isEn
+                        ? 'Enter Your Personal PIN'
+                        : 'กรุณาใส่รหัสผ่าน PIN ส่วนตัวของคุณ'}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {isEn
+                        ? 'Your shift schedule, Check-In & Check-Out controls will appear after entering your PIN.'
+                        : 'ระบบจะแสดงชื่อ เวลาเข้า-ออกงาน และปุ่มกดเข้า/ออกงานของคุณหลังยืนยันรหัส'}
+                    </p>
+                  </div>
 
-                  let statusText = evalRes.replacedForStaff
-                    ? `${shiftLabel} · ${
-                        isEn ? 'For' : 'แทน'
-                      } ${getStaffDisplayName(evalRes.replacedForStaff, lang)}`
-                    : shiftLabel;
-                  let statusTone = evalRes.replacedForStaff
-                    ? 'text-sky-700 font-semibold'
-                    : 'text-slate-500';
-                  if (evalRes.state === 'CHECKED_IN_ON_TIME') {
-                    statusText = isEn
-                      ? `In ${evalRes.checkInRecord?.checkin_time}`
-                      : `เข้างาน ${evalRes.checkInRecord?.checkin_time} น.`;
-                    statusTone = 'text-emerald-700 font-semibold';
-                  } else if (evalRes.state === 'CHECKED_IN_LATE') {
-                    statusText = isEn
-                      ? `Late ${evalRes.checkInRecord?.checkin_time}`
-                      : `สาย ${evalRes.checkInRecord?.checkin_time} น.`;
-                    statusTone = 'text-amber-700 font-semibold';
-                  } else if (evalRes.state === 'ADMIN_LOGGED') {
-                    statusText = evalRes.adminLog
-                      ? getLeaveTypeText(evalRes.adminLog.leave_type, lang)
-                          .shortLabel
-                      : isEn
-                      ? 'Leave'
-                      : 'ลา';
-                    statusTone = 'text-blue-700 font-semibold';
-                  } else if (evalRes.state === 'WEEKLY_OFF') {
-                    statusText = isEn ? 'Weekly Off' : 'วันหยุด (Off)';
-                    statusTone = 'text-rose-600 font-semibold';
-                  }
+                  <div>
+                    <input
+                      type="password"
+                      value={pin}
+                      onChange={(e) => {
+                        setPin(e.target.value);
+                        setErrorMsg(null);
+                      }}
+                      maxLength={8}
+                      inputMode="numeric"
+                      placeholder="••••"
+                      autoFocus
+                      className="w-full text-center tracking-[0.5em] text-2xl font-mono-num font-bold bg-slate-50 border-2 border-slate-300 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:bg-white"
+                    />
+                    {errorMsg && (
+                      <p className="text-xs text-red-600 font-semibold mt-1.5 text-center">
+                        {errorMsg}
+                      </p>
+                    )}
+                  </div>
 
-                  return (
+                  <div className="grid grid-cols-3 gap-2">
+                    {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => handleDigit(d)}
+                        className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
+                      >
+                        {d}
+                      </button>
+                    ))}
                     <button
-                      key={staff.id}
                       type="button"
-                      disabled={!canCheckIn}
                       onClick={() => {
-                        setSelectedStaffId(staff.id);
                         setPin('');
                         setErrorMsg(null);
                       }}
-                      className={`p-2.5 rounded-xl border text-left transition-all flex items-center gap-2.5 ${
-                        !canCheckIn
-                          ? 'bg-slate-50 border-slate-200 opacity-75 cursor-not-allowed'
-                          : isSelected
-                          ? 'bg-emerald-50 border-emerald-600 ring-2 ring-emerald-500/30'
-                          : 'bg-white border-slate-200 hover:border-slate-300'
-                      }`}
+                      className="py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 font-heading font-semibold text-xs text-rose-700 transition-colors"
                     >
-                      <span
-                        className={`w-8 h-8 rounded-lg ${staff.avatarBgClass} text-white font-heading font-bold text-xs flex items-center justify-center shrink-0`}
-                      >
-                        {sBadge}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <div className="flex items-center gap-1 min-w-0">
-                            <span className="font-heading font-bold text-xs text-slate-900 truncate">
-                              {sName}
-                            </span>
-                            {isNightWatch && (
-                              <Moon className="w-3 h-3 text-indigo-600 shrink-0" />
-                            )}
-                          </div>
-                          <span className="font-mono-num text-[10px] font-bold text-emerald-700 shrink-0">
-                            {remainingQuota}/{baseQuota}
-                          </span>
-                        </div>
-                        <p className={`text-[11px] truncate ${statusTone}`}>
-                          {statusText}
-                        </p>
-                      </div>
+                      {isEn ? 'Clear' : 'ล้าง'}
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {availableStaff.length > 0 && activeSelected ? (
-              <form onSubmit={handleSubmit} className="space-y-3">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center">
-                  <p className="text-xs text-slate-600">
-                    {isEn ? 'Check in for ' : 'ลงเวลาให้ '}
-                    <span className="font-heading font-bold text-slate-900">
-                      {getStaffDisplayName(activeSelected.staff, lang)}
-                    </span>{' '}
-                    ({getShiftLabel(activeSelected.shift.code, lang)}
-                    {activeSelected.evalRes.replacedForStaff
-                      ? isEn
-                        ? ` · Covering ${getStaffDisplayName(
-                            activeSelected.evalRes.replacedForStaff,
-                            lang
-                          )}`
-                        : ` · แทน${activeSelected.evalRes.replacedForStaff.name}อัตโนมัติ`
-                      : ''}
-                    )
-                    {isTestModeUnlocked && (
-                      <span className="text-violet-700 font-bold ml-1">
-                        {isEn ? '[Test Time]' : '[เวลาทดสอบ]'}
-                      </span>
-                    )}
-                  </p>
-                  <p
-                    className={`font-mono-num font-bold text-base mt-0.5 ${
-                      isShiftLate(activeSelected.shift.start, effectiveTime)
-                        ? 'text-amber-700'
-                        : 'text-emerald-700'
-                    }`}
-                  >
-                    {formatTimeUnit(effectiveTime, lang)} (
-                    {isEn
-                      ? isShiftLate(activeSelected.shift.start, effectiveTime)
-                        ? 'Late'
-                        : 'On Time'
-                      : isShiftLate(activeSelected.shift.start, effectiveTime)
-                      ? 'เข้างานสาย'
-                      : 'เข้างานปกติ'}
-                    )
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5 text-center">
-                    {isEn
-                      ? `2. Enter personal PIN for ${getStaffDisplayName(
-                          activeSelected.staff,
-                          lang
-                        )} (4 digits)`
-                      : `2. ใส่รหัส PIN ส่วนตัวของ ${activeSelected.staff.name} (4 หลัก)`}
-                  </label>
-                  <input
-                    type="password"
-                    value={pin}
-                    onChange={(e) => {
-                      setPin(e.target.value);
-                      setErrorMsg(null);
-                    }}
-                    maxLength={8}
-                    inputMode="numeric"
-                    placeholder="••••"
-                    autoFocus
-                    className="w-full text-center tracking-[0.5em] text-2xl font-mono-num font-bold bg-slate-50 border-2 border-slate-300 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 focus:bg-white"
-                  />
-                  {errorMsg && (
-                    <p className="text-xs text-red-600 font-semibold mt-1.5 text-center">
-                      {errorMsg}
-                    </p>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
                     <button
-                      key={d}
                       type="button"
-                      onClick={() => handleDigit(d)}
+                      onClick={() => handleDigit('0')}
                       className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
                     >
-                      {d}
+                      0
                     </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPin('');
-                      setErrorMsg(null);
-                    }}
-                    className="py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 font-heading font-semibold text-xs text-rose-700 transition-colors"
-                  >
-                    {isEn ? 'Clear' : 'ล้าง'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDigit('0')}
-                    className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-mono-num font-bold text-lg text-slate-800 transition-colors"
-                  >
-                    0
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPin((prev) => prev.slice(0, -1));
-                      setErrorMsg(null);
-                    }}
-                    className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-heading font-semibold text-xs text-slate-700 transition-colors"
-                  >
-                    {isEn ? 'Del' : 'ลบ'}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPin((prev) => prev.slice(0, -1));
+                        setErrorMsg(null);
+                      }}
+                      className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 font-heading font-semibold text-xs text-slate-700 transition-colors"
+                    >
+                      {isEn ? 'Del' : 'ลบ'}
+                    </button>
+                  </div>
 
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="w-1/3 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-heading font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
-                  >
-                    {isEn ? 'Close' : 'ปิด'}
-                  </button>
-                  <button
-                    type="submit"
-                    className="w-2/3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-bold text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Lock className="w-4 h-4 shrink-0" />
-                    <span>
-                      {isEn ? 'Confirm & Lock' : 'ยืนยันและล็อกเวลา'}
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="w-1/3 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-heading font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {isEn ? 'Close' : 'ปิด'}
+                    </button>
+                    <button
+                      type="submit"
+                      className="w-2/3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-bold text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Unlock className="w-4 h-4 shrink-0" />
+                      <span>{isEn ? 'Unlock' : 'เข้าสู่หน้าลงเวลา'}</span>
+                    </button>
+                  </div>
+
+                  {onOpenChangeStaffPin && (
+                    <div className="pt-1 text-center">
+                      <button
+                        type="button"
+                        onClick={() => onOpenChangeStaffPin()}
+                        className="inline-flex items-center gap-1 text-xs font-heading font-semibold text-slate-500 hover:text-rose-700 transition-colors"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isEn
+                            ? 'Change your 4-digit PIN'
+                            : 'เปลี่ยนรหัสผ่าน 4 หลักของตัวเอง'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </form>
+              )}
+            </div>
+          ) : (
+            /* STEP 2: STAFF'S OWN TIMECARD + CHECK IN / CHECK OUT */
+            (() => {
+              const { staff, evalRes, shift } = authenticatedEntry;
+              const sName = getStaffDisplayName(staff, lang);
+              const sBadge = getStaffShortDisplayName(staff, lang);
+              const isNightWatch = staff.nightWatchDays.includes(dayOfWeek);
+              const checkInRecord = evalRes.checkInRecord;
+              const isCheckedIn = Boolean(checkInRecord);
+              const isCheckedOut = Boolean(checkInRecord?.checkout_time);
+              const isLateNow = isShiftLate(shift.start, effectiveTime);
+              const checkInWindow = getCheckInWindowStatus(
+                shift.start,
+                effectiveTime
+              );
+              const checkoutAvail = checkInRecord
+                ? getCheckoutAvailability(
+                    checkInRecord.checkin_time,
+                    effectiveTime
+                  )
+                : null;
+              const overtimeStatus = checkInRecord
+                ? getCheckoutOvertimeStatus(
+                    shift.end,
+                    checkInRecord.checkin_time,
+                    effectiveTime
+                  )
+                : null;
+
+              return (
+                <div className="mt-4 space-y-4">
+                  {/* Personal Identity & Shift Work Times */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-11 h-11 rounded-xl ${staff.avatarBgClass} text-white font-heading font-bold text-sm flex items-center justify-center shrink-0`}
+                        >
+                          {sBadge}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="font-heading font-bold text-base text-slate-900">
+                              {sName}
+                            </h4>
+                            {isNightWatch && (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-700">
+                                · <Moon className="w-3 h-3" />{' '}
+                                {isEn ? 'Night Watch' : 'ไนท์วอช'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600">
+                            {getStaffPositionLabel(staff, lang)} ·{' '}
+                            {getShiftLabel(shift.code, lang)}
+                          </p>
+                          {evalRes.replacedForStaff && (
+                            <p className="text-[11px] font-heading font-semibold text-sky-700 mt-0.5">
+                              {isEn
+                                ? `Covering for ${getStaffDisplayName(
+                                    evalRes.replacedForStaff,
+                                    lang
+                                  )}`
+                                : `เข้ากะเช้าแทน${evalRes.replacedForStaff.name}อัตโนมัติ`}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onOpenChangeStaffPin && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenChangeStaffPin(staff.id)}
+                            className="inline-flex items-center gap-1 text-xs font-heading font-semibold text-rose-700 hover:bg-rose-50 bg-white border border-rose-200 px-2.5 py-1.5 rounded-lg whitespace-nowrap shrink-0"
+                          >
+                            <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                            <span>{isEn ? 'Change PIN' : 'เปลี่ยน PIN'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleResetToPinStep}
+                          className="inline-flex items-center gap-1 text-xs font-heading font-semibold text-slate-600 hover:text-rose-700 bg-white border border-slate-200 px-2.5 py-1.5 rounded-lg whitespace-nowrap shrink-0"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isEn ? 'Switch PIN' : 'สลับคน'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {shift.code !== 'OFF' && (
+                      <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-slate-200/80">
+                        <div className="bg-white border border-slate-200 rounded-xl px-3 py-2">
+                          <p className="text-[11px] text-slate-500">
+                            {isEn ? 'Shift Start' : 'เวลาเข้างานตามกะ'}
+                          </p>
+                          <p className="font-mono-num font-bold text-sm text-slate-900 mt-0.5">
+                            {shift.start
+                              ? formatTimeUnit(shift.start, lang)
+                              : '-'}
+                          </p>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-xl px-3 py-2">
+                          <p className="text-[11px] text-slate-500">
+                            {isEn ? 'Shift End' : 'เวลาออกงานตามกะ'}
+                          </p>
+                          <p className="font-mono-num font-bold text-sm text-slate-900 mt-0.5">
+                            {shift.end ? formatTimeUnit(shift.end, lang) : '-'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Action Area based on today's state */}
+                  {evalRes.state === 'WEEKLY_OFF' && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center space-y-2">
+                      <Coffee className="w-6 h-6 text-rose-500 mx-auto" />
+                      <p className="text-sm font-heading font-bold text-slate-900">
+                        {isEn
+                          ? 'Today is your Weekly Off Day'
+                          : 'วันนี้เป็นวันหยุดประจำสัปดาห์ของคุณ'}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {isEn
+                          ? 'No check-in or check-out required today.'
+                          : 'ไม่ต้องกดลงเวลาเข้า-ออกงานในวันนี้ค่ะ'}
+                      </p>
+                    </div>
+                  )}
+
+                  {evalRes.state === 'ADMIN_LOGGED' && (
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-center space-y-1.5">
+                      <ShieldCheck className="w-6 h-6 text-blue-600 mx-auto" />
+                      <p className="text-sm font-heading font-bold text-blue-900">
+                        {evalRes.adminLog
+                          ? getLeaveTypeText(evalRes.adminLog.leave_type, lang)
+                              .shortLabel
+                          : isEn
+                          ? 'Approved Leave Today'
+                          : 'มีบันทึกวันลาในวันนี้'}
+                      </p>
+                      {evalRes.adminLog?.note && (
+                        <p className="text-xs text-blue-700">
+                          {evalRes.adminLog.note}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {evalRes.state !== 'WEEKLY_OFF' &&
+                    evalRes.state !== 'ADMIN_LOGGED' &&
+                    !isCheckedIn && (
+                      <div className="space-y-3">
+                        <div className="bg-white border border-slate-200 rounded-xl p-3 text-center">
+                          <p className="text-xs text-slate-500">
+                            {isEn ? 'Current Time' : 'เวลาปัจจุบัน'}{' '}
+                            {isTestModeUnlocked && (
+                              <span className="text-violet-700 font-bold">
+                                {isEn ? '[Test Time]' : '[เวลาทดสอบ]'}
+                              </span>
+                            )}
+                          </p>
+                          <p
+                            className={`font-mono-num font-bold text-lg mt-0.5 ${
+                              !checkInWindow.isOpen
+                                ? 'text-slate-700'
+                                : isLateNow
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {formatTimeUnit(effectiveTime, lang)}{' '}
+                            {checkInWindow.isOpen
+                              ? `(${
+                                  isEn
+                                    ? isLateNow
+                                      ? 'Late'
+                                      : 'On Time'
+                                    : isLateNow
+                                    ? 'เข้างานสาย'
+                                    : 'เข้างานปกติ'
+                                })`
+                              : ''}
+                          </p>
+                          {!checkInWindow.isOpen && checkInWindow.opensAt && (
+                            <p className="text-xs font-semibold text-amber-700 mt-1">
+                              {isEn
+                                ? `Check-in opens 15m before shift at ${checkInWindow.opensAt} (in ${formatDurationMinutes(
+                                    checkInWindow.minutesUntilOpen,
+                                    'en'
+                                  )})`
+                                : `ระบบเปิดเข้างานก่อนเริ่มกะ 15 นาที เวลา ${checkInWindow.opensAt} น. (อีก ${formatDurationMinutes(
+                                    checkInWindow.minutesUntilOpen,
+                                    'th'
+                                  )})`}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            disabled={!checkInWindow.isOpen}
+                            onClick={() => onConfirmStaffCheckIn(staff.id, true)}
+                            className="py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-heading font-bold text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          >
+                            {checkInWindow.isOpen ? (
+                              <LogIn className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <Lock className="w-4 h-4 shrink-0" />
+                            )}
+                            <span>
+                              {checkInWindow.isOpen
+                                ? isEn
+                                  ? 'Check In'
+                                  : 'เข้างาน'
+                                : isEn
+                                ? `Opens ${checkInWindow.opensAt}`
+                                : `เปิด ${checkInWindow.opensAt} น.`}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled
+                            className="py-3.5 px-4 rounded-xl bg-slate-100 border border-slate-200 text-slate-400 font-heading font-bold text-sm cursor-not-allowed flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          >
+                            <Lock className="w-4 h-4 shrink-0" />
+                            <span>{isEn ? 'Check Out' : 'ออกงาน'}</span>
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-500 text-center">
+                          {checkInWindow.isOpen
+                            ? isEn
+                              ? 'Tap "Check In" first. The "Check Out" button unlocks 8 hours after check-in.'
+                              : 'กดปุ่ม "เข้างาน" ก่อน แล้วนับเวลาไปอีก 8 ชั่วโมง ปุ่ม "ออกงาน" จึงจะเปิดให้กด'
+                            : isEn
+                            ? 'Check-in unlocks 15 minutes before your scheduled shift start.'
+                            : 'ระบบเปิดให้กดเข้างานล่วงหน้าได้ 15 นาทีก่อนเวลาเข้ากะของแต่ละคน'}
+                        </p>
+
+                        {!checkInWindow.isOpen && (
+                          !showEarlyCheckinForm ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowEarlyCheckinForm(true);
+                                setEarlyCheckinCodeInput('');
+                                setEarlyCheckinError(null);
+                              }}
+                              className="w-full py-2.5 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-heading font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            >
+                              <KeyRound className="w-4 h-4 shrink-0" />
+                              <span>
+                                {isEn
+                                  ? 'Emergency Early Check-In (Daily Admin Code)'
+                                  : 'เข้างานก่อนเวลาฉุกเฉิน (ใส่รหัสผ่านรายวันจากแอดมิน)'}
+                              </span>
+                            </button>
+                          ) : (
+                            <form
+                              onSubmit={handleEarlyCheckinSubmit}
+                              className="space-y-3 bg-amber-50/80 border border-amber-200 rounded-xl p-3.5"
+                            >
+                              <p className="text-xs font-bold text-amber-900 text-center">
+                                {isEn
+                                  ? 'Enter today’s daily password from Admin to unlock emergency early check-in:'
+                                  : 'ใส่รหัสผ่านรายวันจากแอดมิน เพื่อปลดล็อกเข้างานก่อนเวลาฉุกเฉิน:'}
+                              </p>
+                              <input
+                                type="password"
+                                value={earlyCheckinCodeInput}
+                                onChange={(e) => {
+                                  setEarlyCheckinCodeInput(e.target.value);
+                                  setEarlyCheckinError(null);
+                                }}
+                                maxLength={6}
+                                inputMode="numeric"
+                                placeholder="••••"
+                                autoFocus
+                                className="w-full text-center tracking-[0.5em] text-xl font-mono-num font-bold bg-white border-2 border-amber-300 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                              />
+                              {earlyCheckinError && (
+                                <p className="text-xs text-red-600 font-semibold text-center">
+                                  {earlyCheckinError}
+                                </p>
+                              )}
+
+                              <div className="grid grid-cols-3 gap-1.5">
+                                {[
+                                  '1',
+                                  '2',
+                                  '3',
+                                  '4',
+                                  '5',
+                                  '6',
+                                  '7',
+                                  '8',
+                                  '9',
+                                ].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() => handleDigit(d)}
+                                    className="py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 font-mono-num font-bold text-base text-slate-800"
+                                  >
+                                    {d}
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEarlyCheckinCodeInput('');
+                                    setEarlyCheckinError(null);
+                                  }}
+                                  className="py-2 rounded-lg bg-amber-100 hover:bg-amber-200 font-heading font-semibold text-xs text-amber-900"
+                                >
+                                  {isEn ? 'Clear' : 'ล้าง'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDigit('0')}
+                                  className="py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 font-mono-num font-bold text-base text-slate-800"
+                                >
+                                  0
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEarlyCheckinCodeInput((prev) =>
+                                      prev.slice(0, -1)
+                                    );
+                                    setEarlyCheckinError(null);
+                                  }}
+                                  className="py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 font-heading font-semibold text-xs text-slate-700"
+                                >
+                                  {isEn ? 'Del' : 'ลบ'}
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setShowEarlyCheckinForm(false)}
+                                  className="w-1/3 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-heading font-semibold text-xs whitespace-nowrap"
+                                >
+                                  {isEn ? 'Back' : 'ย้อนกลับ'}
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="w-2/3 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-heading font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <LogIn className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {isEn
+                                      ? 'Unlock & Check In'
+                                      : 'ปลดล็อกและเข้างาน'}
+                                  </span>
+                                </button>
+                              </div>
+                            </form>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                  {isCheckedIn &&
+                    checkInRecord &&
+                    !isCheckedOut &&
+                    checkoutAvail && (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3">
+                          <div>
+                            <p className="text-[11px] text-emerald-800">
+                              {isEn ? 'Checked In At' : 'เข้างานแล้วเวลา'}
+                            </p>
+                            <p className="font-mono-num font-bold text-base text-emerald-900 mt-0.5">
+                              {formatTimeUnit(checkInRecord.checkin_time, lang)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-slate-600">
+                              {isEn
+                                ? 'Check Out (8 hrs)'
+                                : 'เวลาออกงาน (ครบ 8 ชม.)'}
+                            </p>
+                            <p className="font-mono-num font-bold text-base text-slate-900 mt-0.5">
+                              {formatTimeUnit(checkoutAvail.targetTime, lang)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {checkoutAvail.canRegularCheckout ? (
+                          <div className="space-y-2.5">
+                            <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 text-center">
+                              <p className="text-xs font-heading font-bold text-emerald-800">
+                                {isEn
+                                  ? '8 working hours reached! You can check out now.'
+                                  : 'ครบ 8 ชั่วโมงการทำงานแล้ว สามารถกดออกงานได้ทันที'}
+                              </p>
+                            </div>
+
+                            {overtimeStatus?.isOverOneHourPastShiftEnd && (
+                              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+                                <label className="block text-xs font-heading font-bold text-amber-900">
+                                  {isEn
+                                    ? `Check-Out Note (Over 1 hr past shift end ${overtimeStatus.shiftEndTime})`
+                                    : `หมายเหตุออกงาน (หลังเวลาเลิกงาน ${overtimeStatus.shiftEndTime} น. เกิน 1 ชม.)`}
+                                  <span className="text-red-600"> *</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  value={checkoutNote}
+                                  onChange={(e) => {
+                                    setCheckoutNote(e.target.value);
+                                    setCheckoutNoteError(null);
+                                  }}
+                                  placeholder={
+                                    isEn
+                                      ? 'Reason (e.g. stayed late with child, forgot to tap out)...'
+                                      : 'ระบุสาเหตุ เช่น อยู่ดูแลน้องต่อ, ลืมกดออกงาน...'
+                                  }
+                                  className="w-full bg-white border border-amber-300 rounded-lg px-3 py-2 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                                {checkoutNoteError && (
+                                  <p className="text-xs font-semibold text-red-600">
+                                    {checkoutNoteError}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <button
+                                type="button"
+                                disabled
+                                className="py-3 px-4 rounded-xl bg-emerald-100 text-emerald-800 font-heading font-bold text-sm cursor-default flex items-center justify-center gap-1.5 whitespace-nowrap"
+                              >
+                                <Check className="w-4 h-4 shrink-0" />
+                                <span>
+                                  {isEn ? 'Checked In' : 'เข้างานแล้ว'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (
+                                    overtimeStatus?.isOverOneHourPastShiftEnd &&
+                                    !checkoutNote.trim()
+                                  ) {
+                                    setCheckoutNoteError(
+                                      isEn
+                                        ? 'Please enter a note because check-out is over 1 hour past shift end.'
+                                        : 'กรุณาใส่หมายเหตุเนื่องจากออกงานหลังเวลาเลิกกะเกิน 1 ชั่วโมง'
+                                    );
+                                    return;
+                                  }
+                                  onConfirmStaffCheckOut?.(
+                                    staff.id,
+                                    'REGULAR',
+                                    checkoutNote.trim() || undefined
+                                  );
+                                }}
+                                className="py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-heading font-bold text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                              >
+                                <LogOut className="w-4 h-4 shrink-0" />
+                                <span>{isEn ? 'Check Out' : 'ออกงาน'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-center space-y-1">
+                              <p className="text-xs font-heading font-bold text-amber-900 flex items-center justify-center gap-1.5">
+                                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                                <span>
+                                  {isEn
+                                    ? 'Counting 8 Working Hours'
+                                    : 'กำลังนับเวลาการทำงาน 8 ชั่วโมง'}
+                                </span>
+                              </p>
+                              <p className="font-mono-num font-bold text-base text-amber-800">
+                                {isEn
+                                  ? `${formatDurationMinutes(
+                                      checkoutAvail.remainingMinutes,
+                                      'en'
+                                    )} until Check Out unlocks`
+                                  : `เหลืออีก ${formatDurationMinutes(
+                                      checkoutAvail.remainingMinutes,
+                                      'th'
+                                    )} ปุ่มออกงานจึงจะขึ้น`}
+                              </p>
+                            </div>
+
+                            {!showEarlyCheckoutForm ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowEarlyCheckoutForm(true);
+                                  setEarlyCodeInput('');
+                                  setEarlyCodeError(null);
+                                }}
+                                className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-heading font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                              >
+                                <KeyRound className="w-4 h-4 shrink-0" />
+                                <span>
+                                  {isEn
+                                    ? 'Urgent Errand / Early Check-Out (Admin Code)'
+                                    : 'มีธุระ / ออกงานก่อนเวลา (ใส่รหัสแอดมินรายวัน)'}
+                                </span>
+                              </button>
+                            ) : (
+                              <form
+                                onSubmit={handleEarlyCheckoutSubmit}
+                                className="space-y-3 bg-rose-50/70 border border-rose-200 rounded-xl p-3.5"
+                              >
+                                <p className="text-xs font-bold text-rose-900 text-center">
+                                  {isEn
+                                    ? 'Enter today’s rotating code from Admin to check out early:'
+                                    : 'ใส่รหัสผ่านรายวันจากแอดมิน เพื่อยืนยันการออกจากงานก่อนเวลา:'}
+                                </p>
+                                <input
+                                  type="password"
+                                  value={earlyCodeInput}
+                                  onChange={(e) => {
+                                    setEarlyCodeInput(e.target.value);
+                                    setEarlyCodeError(null);
+                                  }}
+                                  maxLength={6}
+                                  inputMode="numeric"
+                                  placeholder="••••"
+                                  autoFocus
+                                  className="w-full text-center tracking-[0.5em] text-xl font-mono-num font-bold bg-white border-2 border-rose-300 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                                />
+                                {earlyCodeError && (
+                                  <p className="text-xs text-red-600 font-semibold text-center">
+                                    {earlyCodeError}
+                                  </p>
+                                )}
+
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {[
+                                    '1',
+                                    '2',
+                                    '3',
+                                    '4',
+                                    '5',
+                                    '6',
+                                    '7',
+                                    '8',
+                                    '9',
+                                  ].map((d) => (
+                                    <button
+                                      key={d}
+                                      type="button"
+                                      onClick={() => handleDigit(d)}
+                                      className="py-2 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 font-mono-num font-bold text-base text-slate-800"
+                                    >
+                                      {d}
+                                    </button>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEarlyCodeInput('');
+                                      setEarlyCodeError(null);
+                                    }}
+                                    className="py-2 rounded-lg bg-rose-100 hover:bg-rose-200 font-heading font-semibold text-xs text-rose-700"
+                                  >
+                                    {isEn ? 'Clear' : 'ล้าง'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDigit('0')}
+                                    className="py-2 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 font-mono-num font-bold text-base text-slate-800"
+                                  >
+                                    0
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEarlyCodeInput((prev) =>
+                                        prev.slice(0, -1)
+                                      );
+                                      setEarlyCodeError(null);
+                                    }}
+                                    className="py-2 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 font-heading font-semibold text-xs text-slate-700"
+                                  >
+                                    {isEn ? 'Del' : 'ลบ'}
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowEarlyCheckoutForm(false)}
+                                    className="w-1/3 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-heading font-semibold text-xs whitespace-nowrap"
+                                  >
+                                    {isEn ? 'Back' : 'ย้อนกลับ'}
+                                  </button>
+                                  <button
+                                    type="submit"
+                                    className="w-2/3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-heading font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                  >
+                                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {isEn
+                                        ? 'Confirm Early Out'
+                                        : 'ยืนยันออกงานก่อนเวลา'}
+                                    </span>
+                                  </button>
+                                </div>
+                              </form>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                  {isCheckedIn && checkInRecord && isCheckedOut && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-heading font-bold text-emerald-800">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          {isEn
+                            ? 'Today’s Shift Completed'
+                            : 'ลงเวลาเข้า-ออกงานวันนี้ครบถ้วนแล้ว'}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                          <Lock className="w-3 h-3" />{' '}
+                          {isEn ? 'Locked' : 'ล็อกแล้ว'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="bg-white border border-emerald-200 rounded-lg px-3 py-2">
+                          <p className="text-[11px] text-slate-500">
+                            {isEn ? 'Check In' : 'เวลาเข้างาน'}
+                          </p>
+                          <p className="font-mono-num font-bold text-sm text-emerald-800">
+                            {formatTimeUnit(checkInRecord.checkin_time, lang)}
+                          </p>
+                        </div>
+                        <div className="bg-white border border-emerald-200 rounded-lg px-3 py-2">
+                          <p className="text-[11px] text-slate-500">
+                            {isEn ? 'Check Out' : 'เวลาออกงาน'}
+                          </p>
+                          <p className="font-mono-num font-bold text-sm text-rose-700">
+                            {checkInRecord.checkout_time
+                              ? formatTimeUnit(checkInRecord.checkout_time, lang)
+                              : '-'}
+                          </p>
+                        </div>
+                      </div>
+                      {checkInRecord.early_checkin_approved && (
+                        <p className="text-[11px] font-semibold text-sky-800 text-center">
+                          {isEn
+                            ? 'Emergency early check-in unlocked with Admin daily code'
+                            : 'เข้างานก่อนเวลาฉุกเฉิน (ปลดล็อกด้วยรหัสผ่านรายวันจากแอดมิน)'}
+                        </p>
+                      )}
+                      {checkInRecord.checkout_type === 'EARLY_APPROVED' && (
+                        <p className="text-[11px] font-semibold text-amber-800 text-center">
+                          {isEn
+                            ? 'Checked out early with Admin daily approval code'
+                            : 'ออกงานก่อนเวลา (ยืนยันด้วยรหัสผ่านรายวันจากแอดมิน)'}
+                        </p>
+                      )}
+                      {checkInRecord.checkout_note && (
+                        <div className="bg-white border border-amber-200 rounded-lg px-3 py-2 text-xs text-slate-700">
+                          <span className="font-bold text-amber-900">
+                            {isEn ? 'Check-out Note:' : 'หมายเหตุออกงาน:'}
+                          </span>{' '}
+                          {checkInRecord.checkout_note}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-heading font-semibold text-sm transition-colors"
+                    >
+                      {isEn ? 'Close' : 'ปิดหน้าต่าง'}
+                    </button>
+                  </div>
                 </div>
-              </form>
-            ) : (
-              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-center space-y-2">
-                <Check className="w-6 h-6 text-emerald-600 mx-auto" />
-                <p className="text-sm font-heading font-bold text-emerald-900">
-                  {isEn
-                    ? 'All scheduled staff have checked in or are off today.'
-                    : 'พี่เลี้ยงทุกคนลงเวลาหรือหยุดประจำสัปดาห์วันนี้ครบแล้ว'}
-                </p>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 rounded-lg bg-slate-900 text-white font-heading font-semibold text-xs"
-                >
-                  {isEn ? 'OK' : 'ตกลง'}
-                </button>
-              </div>
-            )}
-          </div>
+              );
+            })()
+          )
         ) : (
           <div className="mt-4 space-y-3">
             <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
@@ -1838,6 +3254,9 @@ export function CalendarDayPinModal({
                       <div>
                         <span className="font-heading font-bold text-slate-900">
                           {sName}
+                        </span>
+                        <span className="ml-1.5 text-[11px] font-medium text-slate-500">
+                          ({getStaffPositionLabel(staff, lang)})
                         </span>
                         {isNightWatch && (
                           <span className="ml-1.5 inline-flex items-center gap-0.5 text-indigo-700 font-semibold">
@@ -1875,18 +3294,36 @@ export function CalendarDayPinModal({
 
                     <div className="text-right shrink-0">
                       {evalRes.state === 'CHECKED_IN_ON_TIME' && (
-                        <span className="font-semibold text-emerald-700">
-                          {isEn
-                            ? `In ${evalRes.checkInRecord?.checkin_time}`
-                            : `มาทำงาน ${evalRes.checkInRecord?.checkin_time} น.`}
-                        </span>
+                        <div className="font-semibold text-emerald-700">
+                          <div>
+                            {isEn
+                              ? `In ${evalRes.checkInRecord?.checkin_time}`
+                              : `เข้า ${evalRes.checkInRecord?.checkin_time} น.`}
+                          </div>
+                          {evalRes.checkInRecord?.checkout_time && (
+                            <div className="text-[11px] text-rose-700">
+                              {isEn
+                                ? `Out ${evalRes.checkInRecord.checkout_time}`
+                                : `ออก ${evalRes.checkInRecord.checkout_time} น.`}
+                            </div>
+                          )}
+                        </div>
                       )}
                       {evalRes.state === 'CHECKED_IN_LATE' && (
-                        <span className="font-semibold text-amber-700">
-                          {isEn
-                            ? `Late ${evalRes.checkInRecord?.checkin_time}`
-                            : `สาย ${evalRes.checkInRecord?.checkin_time} น.`}
-                        </span>
+                        <div className="font-semibold text-amber-700">
+                          <div>
+                            {isEn
+                              ? `Late ${evalRes.checkInRecord?.checkin_time}`
+                              : `สาย ${evalRes.checkInRecord?.checkin_time} น.`}
+                          </div>
+                          {evalRes.checkInRecord?.checkout_time && (
+                            <div className="text-[11px] text-rose-700">
+                              {isEn
+                                ? `Out ${evalRes.checkInRecord.checkout_time}`
+                                : `ออก ${evalRes.checkInRecord.checkout_time} น.`}
+                            </div>
+                          )}
+                        </div>
                       )}
                       {evalRes.state === 'ADMIN_LOGGED' && (() => {
                         const approvedReq = (data.leaveRequests || []).find(
@@ -2140,16 +3577,21 @@ export function WeeklyScheduleModal({
                   className="hover:bg-slate-50/70 transition-colors"
                 >
                   <td className="py-3 px-3 text-left font-bold text-slate-900 whitespace-nowrap">
-                    {isEn ? (
-                      <span>{staff.engName || staff.name}</span>
-                    ) : (
-                      <>
-                        {staff.name}{' '}
-                        <span className="text-xs font-normal text-slate-500">
-                          ({staff.engName})
-                        </span>
-                      </>
-                    )}
+                    <div>
+                      {isEn ? (
+                        <span>{staff.engName || staff.name}</span>
+                      ) : (
+                        <>
+                          {staff.name}{' '}
+                          <span className="text-xs font-normal text-slate-500">
+                            ({staff.engName})
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-medium text-slate-500">
+                      {getStaffPositionLabel(staff, lang)}
+                    </div>
                   </td>
                   {DAY_ORDER.map((dIdx) => {
                     const isTodayCol = dIdx === todayIdx;
@@ -2867,9 +4309,9 @@ export function AdvanceLeaveRequestModal({
                           : isWeeklyOff
                           ? 'border-slate-200 bg-slate-100/80 text-slate-400 cursor-not-allowed'
                           : existingPendingReq
-                          ? 'border-amber-300 bg-amber-50 text-amber-800 cursor-not-allowed'
+                          ? 'border-slate-200 bg-white text-amber-700 cursor-not-allowed'
                           : existingAdminLog
-                          ? 'border-blue-200 bg-blue-50 text-blue-800 cursor-not-allowed'
+                          ? 'border-slate-200 bg-white text-blue-700 cursor-not-allowed'
                           : isTooEarly
                           ? 'border-slate-100 bg-slate-50/70 text-slate-300 cursor-not-allowed'
                           : 'border-slate-200 bg-white hover:border-rose-400 hover:bg-rose-50/40 active:scale-[0.97]'

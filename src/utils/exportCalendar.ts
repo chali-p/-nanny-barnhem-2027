@@ -10,8 +10,9 @@ import {
   THAI_SHORT_DAYS,
   getLeaveTypeText,
 } from '../constants';
-import type { AppDataState, AppLanguage } from '../types';
+import type { AppDataState, AppLanguage, StaffId } from '../types';
 import {
+  buildAttendanceAndLeaveRows,
   enumerateDateRange,
   extractDateStrFromTimestamp,
   formatThaiDate,
@@ -33,6 +34,9 @@ interface CalendarExportParams {
   effectiveDate: string;
   data: AppDataState;
   lang?: AppLanguage;
+  filterScope?: 'MONTH' | 'ALL';
+  filterStaffId?: 'ALL' | StaffId;
+  filterRecordType?: 'ALL' | 'ATTENDANCE' | 'LEAVE';
 }
 
 interface DayLeaveEntry {
@@ -125,7 +129,7 @@ function buildMonthGrid(
           ? extractDateStrFromTimestamp(matchingReq.created_at) || effectiveDate
           : '';
         const noticeDays = matchingReq
-          ? getDaysBetween(submittedDate, dateStr)
+          ? getDaysBetween(submittedDate, matchingReq.start_date)
           : null;
         entries.push({
           staffName,
@@ -161,7 +165,7 @@ function buildMonthGrid(
       const staffName = st ? getStaffDisplayName(st, lang) : r.staff_id;
       const submittedDate =
         extractDateStrFromTimestamp(r.created_at) || effectiveDate;
-      const noticeDays = getDaysBetween(submittedDate, dateStr);
+      const noticeDays = getDaysBetween(submittedDate, r.start_date);
       entries.push({
         staffName,
         line1:
@@ -268,13 +272,13 @@ export async function exportCalendarToLandscapePDF({
 
   // Header Badge
   drawRoundedRect(ctx, marginX, 46, 72, 72, 18);
-  ctx.fillStyle = '#fff1f2';
+  ctx.fillStyle = '#fff1f5';
   ctx.fill();
-  ctx.strokeStyle = '#fecdd3';
+  ctx.strokeStyle = '#fecdd9';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.fillStyle = '#e11d48';
+  ctx.fillStyle = '#e11d55';
   ctx.font = "700 30px 'Prompt', sans-serif";
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -297,8 +301,8 @@ export async function exportCalendarToLandscapePDF({
   ctx.font = "500 22px 'Sarabun', sans-serif";
   ctx.fillText(
     lang === 'en'
-      ? `Barnhem Nanny 2027 · 25-day/yr Quota · Updated ${formatThaiDate(effectiveDate, 'en')}`
-      : `Barnhem Nanny 2027 · โควตาวันหยุด 25 วัน/ปี · ข้อมูล ณ ${formatThaiDate(effectiveDate, 'th')}`,
+      ? `Barnhem Nanny 2027 · 30-day/yr Quota · Updated ${formatThaiDate(effectiveDate, 'en')}`
+      : `Barnhem Nanny 2027 · โควตาวันหยุด 30 วัน/ปี · ข้อมูล ณ ${formatThaiDate(effectiveDate, 'th')}`,
     marginX + 94,
     116
   );
@@ -306,14 +310,14 @@ export async function exportCalendarToLandscapePDF({
   const legendItems =
     lang === 'en'
       ? [
-          { label: 'Approved Leave', fill: '#ecfdf5', stroke: '#10b981', text: '#047857' },
-          { label: 'Pending', fill: '#fffbeb', stroke: '#f59e0b', text: '#b45309' },
-          { label: 'Today', fill: '#f0fdf4', stroke: '#34d399', text: '#047857' },
+          { label: 'Approved Leave', fill: '#ffffff', stroke: '#cbd5e1', text: '#047857' },
+          { label: 'Pending', fill: '#ffffff', stroke: '#cbd5e1', text: '#b45309' },
+          { label: 'Today', fill: '#ecfdf5', stroke: '#34d399', text: '#047857' },
         ]
       : [
-          { label: 'ลาล่วงหน้า (อนุมัติแล้ว)', fill: '#ecfdf5', stroke: '#10b981', text: '#047857' },
-          { label: 'รออนุมัติ', fill: '#fffbeb', stroke: '#f59e0b', text: '#b45309' },
-          { label: 'วันปัจจุบัน', fill: '#f0fdf4', stroke: '#34d399', text: '#047857' },
+          { label: 'ลาล่วงหน้า (อนุมัติแล้ว)', fill: '#ffffff', stroke: '#cbd5e1', text: '#047857' },
+          { label: 'รออนุมัติ', fill: '#ffffff', stroke: '#cbd5e1', text: '#b45309' },
+          { label: 'วันปัจจุบัน', fill: '#ecfdf5', stroke: '#34d399', text: '#047857' },
         ];
   let legendX = width - marginX;
   ctx.font = "600 20px 'Sarabun', sans-serif";
@@ -353,7 +357,7 @@ export async function exportCalendarToLandscapePDF({
   const shortDays = lang === 'en' ? EN_SHORT_DAYS : THAI_SHORT_DAYS;
   shortDays.forEach((dayName, idx) => {
     const cx = marginX + idx * (cellW + colGap) + cellW / 2;
-    ctx.fillStyle = idx === 0 ? '#e11d48' : '#475569';
+    ctx.fillStyle = idx === 0 ? '#e11d55' : '#475569';
     ctx.fillText(dayName, cx, headerY);
   });
 
@@ -375,13 +379,7 @@ export async function exportCalendarToLandscapePDF({
     }
 
     drawRoundedRect(ctx, x, y, cellW, cellH, 16);
-    if (cell.hasApprovedAdvance) {
-      ctx.fillStyle = '#ecfdf5';
-      ctx.fill();
-      ctx.strokeStyle = '#10b981';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    } else if (cell.isToday) {
+    if (cell.isToday) {
       ctx.fillStyle = '#f0fdf4';
       ctx.fill();
       ctx.strokeStyle = '#34d399';
@@ -401,12 +399,11 @@ export async function exportCalendarToLandscapePDF({
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
     ctx.font = "700 28px 'JetBrains Mono', 'Prompt', sans-serif";
-    ctx.fillStyle =
-      cell.hasApprovedAdvance || cell.isToday
-        ? '#047857'
-        : cell.dayOfWeek === 0
-        ? '#e11d48'
-        : '#0f172a';
+    ctx.fillStyle = cell.isToday
+      ? '#047857'
+      : cell.dayOfWeek === 0
+      ? '#e11d48'
+      : '#0f172a';
     ctx.fillText(String(cell.dayNum), x + padX, y + 38);
 
     const rightTags: string[] = [];
@@ -505,7 +502,7 @@ export async function exportCalendarToLandscapePDF({
       ctx,
       lang === 'en'
         ? `Quota Summary ${year}:   ${quotaSummaries}`
-        : `สรุปวันหยุดคงเหลือ ปี ${year} (โควตา 25 วัน/ปี):   ${quotaSummaries}`,
+        : `สรุปวันหยุดคงเหลือ ปี ${year} (โควตา 30 วัน/ปี):   ${quotaSummaries}`,
       contentWidth - 48
     ),
     marginX + 24,
@@ -547,8 +544,8 @@ export async function exportCalendarToLandscapePDF({
         ? `Leave requests this month: ${monthLeaveNotes.join('  ·  ')}`
         : `รายการแจ้งลาเดือนนี้: ${monthLeaveNotes.join('  ·  ')}`
       : lang === 'en'
-      ? 'Note: Weekly off days do not deduct from the 25-day annual leave quota.'
-      : 'หมายเหตุ: วันหยุดประจำสัปดาห์ (Off) ไม่หักโควตาวันหยุด 25 วัน/ปี';
+      ? 'Note: Weekly off days do not deduct from the 30-day annual leave quota.'
+      : 'หมายเหตุ: วันหยุดประจำสัปดาห์ (Off) ไม่หักโควตาวันหยุด 30 วัน/ปี';
   ctx.fillText(
     fitText(ctx, footerLine2, contentWidth - 48),
     marginX + 24,
@@ -575,6 +572,9 @@ export function exportCalendarToExcel({
   effectiveDate,
   data,
   lang = 'th',
+  filterScope = 'ALL',
+  filterStaffId = 'ALL',
+  filterRecordType = 'ALL',
 }: CalendarExportParams): void {
   const activeStaff = getActiveStaffList(data);
   const monthLabel = lang === 'en' ? EN_MONTHS[month] : THAI_MONTHS[month];
@@ -657,6 +657,116 @@ export function exportCalendarToExcel({
     lang === 'en' ? `Calendar ${monthLabel}` : `ปฏิทิน ${monthLabel}`
   );
 
+  // Sheet 2: Tabular Check-In & Check-Out Time Log
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const logRowsData = buildAttendanceAndLeaveRows(data, effectiveDate, lang, {
+    monthPrefix: filterScope === 'MONTH' ? monthPrefix : undefined,
+    staffId: filterStaffId,
+    recordType: filterRecordType === 'LEAVE' ? 'LEAVE' : 'ATTENDANCE',
+    sortOrder: 'ASC',
+  });
+
+  const logSheetRows: Array<Array<string | number>> = [
+    [
+      lang === 'en'
+        ? `Daily Check-In & Check-Out Time Log (${
+            filterScope === 'MONTH' ? `${monthLabel} ${displayYear}` : 'All Records'
+          })`
+        : `บันทึกเวลาเข้า-ออกงาน (${
+            filterScope === 'MONTH' ? `${monthLabel} ${displayYear}` : 'ทั้งหมด'
+          })`,
+    ],
+    lang === 'en'
+      ? [
+          'Date',
+          'Day',
+          'Staff Name',
+          'Position',
+          'Shift',
+          'Check-In Time',
+          'Check-In Status',
+          'Check-Out Time',
+          'Check-Out Type',
+          'Note',
+        ]
+      : [
+          'วันที่',
+          'วัน',
+          'ชื่อพี่เลี้ยง',
+          'ตำแหน่ง',
+          'กะงาน',
+          'เวลาเข้างาน',
+          'สถานะเข้างาน',
+          'เวลาออกงาน',
+          'ประเภทออกงาน',
+          'หมายเหตุ',
+        ],
+  ];
+
+  if (logRowsData.length === 0) {
+    logSheetRows.push([
+      lang === 'en'
+        ? 'No check-in/out records found for this filter.'
+        : 'ยังไม่มีข้อมูลบันทึกเวลาเข้า-ออกงานในช่วงที่เลือก',
+    ]);
+  } else {
+    logRowsData.forEach((row) => {
+      const checkInStatusLabel =
+        lang === 'en'
+          ? `${row.checkinStatus === 'LATE' ? 'Late' : 'On Time'}${
+              row.earlyCheckinApproved ? ' (Emergency Early In)' : ''
+            }`
+          : `${row.checkinStatus === 'LATE' ? 'สาย' : 'เข้าปกติ'}${
+              row.earlyCheckinApproved ? ' (เข้าก่อนเวลาฉุกเฉิน)' : ''
+            }`;
+
+      const checkOutTypeLabel = row.checkoutTime
+        ? row.checkoutType === 'EARLY_APPROVED'
+          ? lang === 'en'
+            ? 'Early (Approved)'
+            : 'ออกก่อนเวลา (อนุมัติ)'
+          : lang === 'en'
+          ? 'Regular'
+          : 'ออกงานปกติ'
+        : lang === 'en'
+        ? 'Pending check-out'
+        : 'ยังไม่ลงเวลาออก';
+
+      logSheetRows.push([
+        row.dateStr,
+        lang === 'en' ? EN_DAYS[row.dayIdx] : THAI_DAYS[row.dayIdx],
+        row.staffName,
+        row.staffPosition || '-',
+        row.shiftLabel,
+        row.checkinTime || '-',
+        checkInStatusLabel,
+        row.checkoutTime || '-',
+        checkOutTypeLabel,
+        row.note || '-',
+      ]);
+    });
+  }
+
+  const wsLogs = XLSX.utils.aoa_to_sheet(logSheetRows);
+  wsLogs['!cols'] = [
+    { wch: 13 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 22 },
+    { wch: 14 },
+    { wch: 24 },
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 30 },
+  ];
+  wsLogs['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 9 } }];
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsLogs,
+    lang === 'en' ? 'Check-In & Out Log' : 'บันทึกเวลาเข้า-ออกงาน'
+  );
+
   // Sheet 2: Day-by-Day Detail for the Month
   const dailyRows: Array<Array<string | number>> = [
     lang === 'en'
@@ -706,9 +816,24 @@ export function exportCalendarToExcel({
         const rec = data.checkIns[`${dateStr}_${s.id}`];
         if (!rec) return null;
         const name = getStaffDisplayName(s, lang);
+        const earlyInStr = rec.early_checkin_approved
+          ? lang === 'en'
+            ? ' · Early In'
+            : ' · เข้าก่อนเวลาฉุกเฉิน'
+          : '';
+        const noteStr = rec.checkout_note ? ` [${rec.checkout_note}]` : '';
+        const outStr = rec.checkout_time
+          ? lang === 'en'
+            ? ` → Out ${rec.checkout_time}${
+                rec.checkout_type === 'EARLY_APPROVED' ? ' (Early)' : ''
+              }${noteStr}`
+            : ` → ออก ${rec.checkout_time} น.${
+                rec.checkout_type === 'EARLY_APPROVED' ? ' (ก่อนเวลา)' : ''
+              }${noteStr}`
+          : '';
         return lang === 'en'
-          ? `${name} (${rec.checkin_time} ${rec.status === 'LATE' ? 'Late' : 'On time'})`
-          : `${name} (${rec.checkin_time} น. ${rec.status === 'LATE' ? 'สาย' : 'ปกติ'})`;
+          ? `${name} (In ${rec.checkin_time} ${rec.status === 'LATE' ? 'Late' : 'On time'}${earlyInStr}${outStr})`
+          : `${name} (เข้า ${rec.checkin_time} น. ${rec.status === 'LATE' ? 'สาย' : 'ปกติ'}${earlyInStr}${outStr})`;
       })
       .filter((v): v is string => Boolean(v));
 
@@ -752,8 +877,8 @@ export function exportCalendarToExcel({
   const summaryRows: Array<Array<string | number>> = [
     [
       lang === 'en'
-        ? `Annual Leave Quota Summary ${year} (25 days/year)`
-        : `สรุปโควตาวันหยุดคงเหลือ ปี ${year} (โควตารวม 25 วัน/ปี)`,
+        ? `Annual Leave Quota Summary ${year} (30 days/year)`
+        : `สรุปโควตาวันหยุดคงเหลือ ปี ${year} (โควตารวม 30 วัน/ปี)`,
     ],
     lang === 'en'
       ? [

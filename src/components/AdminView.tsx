@@ -5,17 +5,21 @@ import {
   CalendarRange,
   Check,
   CheckCircle2,
+  Clock,
   ClockAlert,
+  Copy,
   Download,
   Edit2,
   Edit3,
   FileSpreadsheet,
   FileText,
+  History,
   KeyRound,
   Moon,
   Pencil,
   PieChart,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Trash2,
@@ -47,21 +51,27 @@ import {
   enumerateDateRange,
   evaluateStaffStatus,
   extractDateStrFromTimestamp,
+  formatDurationMinutes,
   formatThaiDate,
   formatThaiDateRange,
   formatTimeUnit,
   formatYearDisplay,
   getActiveStaffList,
+  getCheckoutAvailability,
+  getDailyEarlyLeaveCode,
   getDayNameByLang,
   getDaysBetween,
   getEffectivePolicyBanner,
+  getLeaveNoticeDaysForDate,
   getStaffDisplayName,
   getStaffLeaveStatCount,
   getStaffPin,
+  getStaffPositionLabel,
   getStaffQuotaSummary,
   getStaffShiftForDate,
   getStaffShortDisplayName,
 } from '../utils/dateUtils';
+import { exportCalendarToExcel } from '../utils/exportCalendar';
 import { useLanguage } from '../utils/i18n';
 
 interface AdminViewProps {
@@ -87,7 +97,9 @@ interface AdminViewProps {
   onOpenAddStaffModal: () => void;
   onOpenEditStaffModal: (staff: StaffMember) => void;
   onPromptDeleteStaff: (staff: StaffMember) => void;
+  onRegenerateDailyCode: (dateStr: string) => void;
   onExportCSV: () => void;
+  onOpenHistoryResetModal?: () => void;
 }
 
 export function AdminView({
@@ -110,13 +122,17 @@ export function AdminView({
   onOpenAddStaffModal,
   onOpenEditStaffModal,
   onPromptDeleteStaff,
+  onRegenerateDailyCode,
   onExportCSV,
+  onOpenHistoryResetModal,
 }: AdminViewProps) {
   const { lang } = useLanguage();
   const isEn = lang === 'en';
   const activeStaff = getActiveStaffList(data);
   const currentPolicy = getEffectivePolicyBanner(data);
+  const dailyEarlyCode = getDailyEarlyLeaveCode(adminDate, data);
 
+  const [copiedDailyCode, setCopiedDailyCode] = useState(false);
   const [policyThDraft, setPolicyThDraft] = useState(currentPolicy.th);
   const [policyEnDraft, setPolicyEnDraft] = useState(currentPolicy.en);
 
@@ -165,7 +181,7 @@ export function AdminView({
   return (
     <div className="space-y-8">
       {/* Editable Home Policy Banner Card */}
-      <section className="bg-white rounded-2xl border border-rose-200 p-5 sm:p-6">
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-[0_1px_3px_rgba(23,21,18,0.04)] p-5 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
           <div>
             <h2 className="font-heading font-bold text-lg sm:text-xl text-slate-900 flex items-center gap-2">
@@ -216,7 +232,7 @@ export function AdminView({
               {isEn ? 'Thai Text (TH)' : 'ข้อความภาษาไทย (TH)'}
             </label>
             <textarea
-              rows={3}
+              rows={4}
               value={policyThDraft}
               onChange={(e) => setPolicyThDraft(e.target.value)}
               className="w-full bg-slate-50 focus:bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-rose-500"
@@ -227,7 +243,7 @@ export function AdminView({
               {isEn ? 'English Text (EN)' : 'ข้อความภาษาอังกฤษ (EN)'}
             </label>
             <textarea
-              rows={3}
+              rows={4}
               value={policyEnDraft}
               onChange={(e) => setPolicyEnDraft(e.target.value)}
               className="w-full bg-slate-50 focus:bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-rose-500"
@@ -237,7 +253,7 @@ export function AdminView({
       </section>
 
       {/* Staff Roster & Shift Schedule Management Section */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6">
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-[0_1px_3px_rgba(23,21,18,0.04)] p-5 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
           <div>
             <h2 className="font-heading font-bold text-lg sm:text-xl text-slate-900 flex items-center gap-2">
@@ -257,7 +273,7 @@ export function AdminView({
           <button
             type="button"
             onClick={onOpenAddStaffModal}
-            className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-heading font-bold text-xs sm:text-sm px-4 py-2.5 rounded-xl transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+            className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-heading font-bold text-xs sm:text-sm px-4 py-2.5 rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
           >
             <UserPlus className="w-4 h-4 shrink-0" />
             <span>{isEn ? 'Add Staff' : 'เพิ่มพนักงาน'}</span>
@@ -272,7 +288,7 @@ export function AdminView({
             return (
               <div
                 key={staff.id}
-                className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between gap-3"
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
@@ -282,13 +298,21 @@ export function AdminView({
                       {sBadge}
                     </span>
                     <div className="min-w-0">
-                      <h3 className="font-heading font-bold text-base text-slate-900 truncate">
-                        {staff.name}{' '}
-                        <span className="text-xs font-normal text-slate-500">
-                          ({staff.engName})
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h3 className="font-heading font-bold text-base text-slate-900 truncate">
+                          {staff.name}{' '}
+                          <span className="text-xs font-normal text-slate-500">
+                            ({staff.engName})
+                          </span>
+                        </h3>
+                        <span aria-hidden="true" className="text-slate-300 text-xs">
+                          ·
                         </span>
-                      </h3>
-                      <p className="text-xs text-slate-600 font-mono-num">
+                        <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+                          {getStaffPositionLabel(staff, lang)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 font-mono-num mt-0.5">
                         PIN: <span className="font-bold text-slate-900">{staffPin}</span>{' '}
                         · {isEn ? 'Quota:' : 'โควตา:'}{' '}
                         <span className="font-bold text-emerald-700">
@@ -359,7 +383,7 @@ export function AdminView({
 
       {/* Advance Leave Requests Approval Panel */}
       <section
-        className={`bg-white rounded-2xl border p-5 sm:p-6 ${
+        className={`bg-white rounded-2xl border shadow-[0_1px_3px_rgba(23,21,18,0.04)] p-5 sm:p-6 ${
           pendingRequestsCount > 0 ? 'border-amber-300' : 'border-slate-200'
         }`}
       >
@@ -413,7 +437,7 @@ export function AdminView({
               const reqYear = Number(req.start_date.slice(0, 4)) || 2027;
               const { baseQuota, usedDays, remainingQuota } = staff
                 ? getStaffQuotaSummary(data, staff, reqYear)
-                : { baseQuota: 25, usedDays: 0, remainingQuota: 25 };
+                : { baseQuota: 30, usedDays: 0, remainingQuota: 30 };
 
               return (
                 <div
@@ -592,6 +616,75 @@ export function AdminView({
           </div>
         </div>
 
+        {/* Daily Rotating Early Check-Out Password Card */}
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-heading font-bold text-slate-900">
+                {isEn
+                  ? `Daily Admin Unlock Password (${formatThaiDate(
+                      adminDate,
+                      'en'
+                    )})`
+                  : `รหัสผ่านรายวันสำหรับปลดล็อกฉุกเฉิน (${formatThaiDate(
+                      adminDate,
+                      'th'
+                    )})`}
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                {isEn
+                  ? 'Changes automatically every day. Share this code to unlock (1) emergency early check-in (before the 15-min window) or (2) early check-out before 8 hours.'
+                  : 'รหัสนี้เปลี่ยนใหม่ทุกวัน ใช้บอกพี่เลี้ยงเพื่อปลดล็อก (1) เข้างานก่อนเวลาฉุกเฉิน และ (2) ออกงานก่อนครบ 8 ชั่วโมง'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <span className="px-3.5 py-1.5 rounded-lg bg-white border border-amber-300 font-mono-num font-bold text-lg tracking-[0.22em] text-amber-950">
+              {dailyEarlyCode}
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(dailyEarlyCode);
+                  setCopiedDailyCode(true);
+                  window.setTimeout(() => setCopiedDailyCode(false), 2000);
+                } catch {
+                  // Ignore clipboard permissions issues
+                }
+              }}
+              className="inline-flex items-center gap-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-200 font-heading font-semibold text-xs px-3 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {copiedDailyCode ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {copiedDailyCode
+                  ? isEn
+                    ? 'Copied'
+                    : 'คัดลอกแล้ว'
+                  : isEn
+                  ? 'Copy'
+                  : 'คัดลอก'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onRegenerateDailyCode(adminDate)}
+              className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-heading font-semibold text-xs px-3 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>{isEn ? 'New Code' : 'สุ่มรหัสใหม่'}</span>
+            </button>
+          </div>
+        </div>
+
         <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           {activeStaff.map((staff) => {
             const evalRes = evaluateStaffStatus(
@@ -630,18 +723,23 @@ export function AdminView({
                       {getStaffShortDisplayName(staff, lang)}
                     </span>
                     <div className="min-w-0">
-                      <h3 className="font-heading font-bold text-base text-slate-900">
-                        {isEn ? (
-                          <span>{staff.engName || staff.name}</span>
-                        ) : (
-                          <>
-                            {staff.name}{' '}
-                            <span className="text-xs font-normal text-slate-500">
-                              ({staff.engName})
-                            </span>
-                          </>
-                        )}
-                      </h3>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-heading font-bold text-base text-slate-900">
+                          {isEn ? (
+                            <span>{staff.engName || staff.name}</span>
+                          ) : (
+                            <>
+                              {staff.name}{' '}
+                              <span className="text-xs font-normal text-slate-500">
+                                ({staff.engName})
+                              </span>
+                            </>
+                          )}
+                        </h3>
+                        <span className="text-[11px] font-heading font-semibold text-slate-600">
+                          · {getStaffPositionLabel(staff, lang)}
+                        </span>
+                      </div>
                       <p className="text-xs text-slate-500 truncate">
                         {isEn ? 'Today:' : 'ตารางวันนี้:'}{' '}
                         <span className="font-semibold text-slate-700">
@@ -680,27 +778,88 @@ export function AdminView({
                 </div>
 
                 <div className="pt-2.5 border-t border-slate-200/70">
-                  {evalRes.state === 'CHECKED_IN_ON_TIME' && evalRes.checkInRecord && (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      {isEn ? 'Checked in on time (' : 'มาทำงานปกติ ('}
-                      <span className="font-mono-num">
-                        {formatTimeUnit(evalRes.checkInRecord.checkin_time, lang)}
-                      </span>
-                      )
-                    </span>
-                  )}
-
-                  {evalRes.state === 'CHECKED_IN_LATE' && evalRes.checkInRecord && (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800">
-                      <ClockAlert className="w-4 h-4 text-amber-600 shrink-0" />
-                      {isEn ? 'Checked in late (' : 'เข้างานสาย ('}
-                      <span className="font-mono-num">
-                        {formatTimeUnit(evalRes.checkInRecord.checkin_time, lang)}
-                      </span>
-                      )
-                    </span>
-                  )}
+                  {(evalRes.state === 'CHECKED_IN_ON_TIME' ||
+                    evalRes.state === 'CHECKED_IN_LATE') &&
+                    evalRes.checkInRecord &&
+                    (() => {
+                      const isLate = evalRes.state === 'CHECKED_IN_LATE';
+                      const rec = evalRes.checkInRecord;
+                      const avail = getCheckoutAvailability(
+                        rec.checkin_time,
+                        effectiveTime
+                      );
+                      return (
+                        <div className="space-y-1">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                              isLate ? 'text-amber-800' : 'text-emerald-800'
+                            }`}
+                          >
+                            {isLate ? (
+                              <ClockAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            )}
+                            {isLate
+                              ? isEn
+                                ? 'Checked in late ('
+                                : 'เข้างานสาย ('
+                              : isEn
+                              ? 'Checked in on time ('
+                              : 'มาทำงานปกติ ('}
+                            <span className="font-mono-num">
+                              {formatTimeUnit(rec.checkin_time, lang)}
+                            </span>
+                            )
+                            {rec.early_checkin_approved && (
+                              <span className="text-[11px] font-semibold text-sky-700">
+                                {isEn
+                                  ? '· Emergency Early In'
+                                  : '· เข้าก่อนเวลาฉุกเฉิน'}
+                              </span>
+                            )}
+                          </span>
+                          {rec.checkout_time ? (
+                            <div>
+                              <p className="text-xs font-semibold text-slate-700 pl-5">
+                                {isEn ? 'Checked out:' : 'ออกงาน:'}{' '}
+                                <span className="font-mono-num font-bold">
+                                  {formatTimeUnit(rec.checkout_time, lang)}
+                                </span>
+                                {rec.checkout_type === 'EARLY_APPROVED'
+                                  ? isEn
+                                    ? ' (Early Approved)'
+                                    : ' (ออกก่อนเวลา - อนุมัติแล้ว)'
+                                  : ''}
+                              </p>
+                              {rec.checkout_note && (
+                                <p className="text-xs text-amber-800 font-medium pl-5 mt-0.5">
+                                  {isEn ? 'Note:' : 'หมายเหตุ:'}{' '}
+                                  {rec.checkout_note}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <p className="text-xs font-medium text-slate-600 pl-5 flex items-center gap-1">
+                              <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              {avail.canRegularCheckout
+                                ? isEn
+                                  ? `8h reached (since ${avail.targetTime}) · Ready to check out`
+                                  : `ครบ 8 ชม. แล้ว (ตั้งแต่ ${avail.targetTime} น.) · รอพนักงานกดออกงาน`
+                                : isEn
+                                ? `8h check-out at ${avail.targetTime} (${formatDurationMinutes(
+                                    avail.remainingMinutes,
+                                    'en'
+                                  )} left)`
+                                : `ครบ 8 ชม. เวลา ${avail.targetTime} น. (เหลือ ${formatDurationMinutes(
+                                    avail.remainingMinutes,
+                                    'th'
+                                  )})`}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                   {evalRes.state === 'ADMIN_LOGGED' && evalRes.leaveTypeObj && (
                     <div>
@@ -770,8 +929,8 @@ export function AdminView({
             </h2>
             <p className="text-sm text-slate-500 mt-1">
               {isEn
-                ? '25-day annual quota covers annual, personal, sick & unexcused leave (excluding weekly Off and shift swaps).'
-                : 'โควตา 25 วัน/ปี รวมวันหยุดทุกประเภท (ใช้วันหยุด/ลากิจ/ลาป่วย/ขาดงาน หักในโควตา 25 วันต่อปีทั้งหมด ยกเว้นวันหยุดประจำสัปดาห์ Off และแลกกะ)'}
+                ? '30-day annual quota covers annual, personal, sick & unexcused leave (excluding weekly Off and shift swaps).'
+                : 'โควตา 30 วัน/ปี รวมวันหยุดทุกประเภท (ใช้วันหยุด/ลากิจ/ลาป่วย/ขาดงาน หักในโควตา 30 วันต่อปีทั้งหมด ยกเว้นวันหยุดประจำสัปดาห์ Off และแลกกะ)'}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -873,16 +1032,21 @@ export function AdminView({
                     className="hover:bg-slate-50/80 transition-colors"
                   >
                     <td className="py-3.5 px-3 font-bold text-slate-900 whitespace-nowrap">
-                      {isEn ? (
-                        <span>{staff.engName || staff.name}</span>
-                      ) : (
-                        <>
-                          {staff.name}{' '}
-                          <span className="text-xs font-normal text-slate-500">
-                            ({staff.engName})
-                          </span>
-                        </>
-                      )}
+                      <div>
+                        {isEn ? (
+                          <span>{staff.engName || staff.name}</span>
+                        ) : (
+                          <>
+                            {staff.name}{' '}
+                            <span className="text-xs font-normal text-slate-500">
+                              ({staff.engName})
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-500">
+                        {getStaffPositionLabel(staff, lang)}
+                      </div>
                     </td>
                     <td className="py-3.5 px-3 text-center whitespace-nowrap">
                       <button
@@ -1013,7 +1177,7 @@ export function AdminView({
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <select
               value={filterStaffId}
               onChange={(e) => setFilterStaffId(e.target.value as 'ALL' | StaffId)}
@@ -1032,12 +1196,43 @@ export function AdminView({
 
             <button
               type="button"
+              onClick={() => {
+                const [yStr, mStr] = (adminDate || effectiveTodayDate).split('-');
+                exportCalendarToExcel({
+                  year: Number(yStr) || 2027,
+                  month: (Number(mStr) || 1) - 1,
+                  effectiveDate: effectiveTodayDate,
+                  data,
+                  lang,
+                  filterScope: 'ALL',
+                  filterStaffId,
+                });
+              }}
+              className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>{isEn ? 'Export Excel' : 'ส่งออก Excel'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onExportCSV}
-              className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-heading font-semibold text-xs sm:text-sm px-4 py-2 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-heading font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-lg transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4 shrink-0" />
               <span>Export CSV</span>
             </button>
+
+            {onOpenHistoryResetModal && (
+              <button
+                type="button"
+                onClick={onOpenHistoryResetModal}
+                className="inline-flex items-center gap-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 font-heading font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <History className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{isEn ? 'Clear / Restore' : 'ล้างค่า / คืนค่าประวัติ'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1057,8 +1252,11 @@ export function AdminView({
                 <th className="py-3 px-3 font-semibold">
                   {isEn ? 'Leave Type / Status' : 'ประเภทการหยุด / สถานะ'}
                 </th>
+                <th className="py-3 px-3 font-semibold whitespace-nowrap">
+                  {isEn ? 'Advance Notice' : 'แจ้งล่วงหน้า'}
+                </th>
                 <th className="py-3 px-3 text-center font-semibold">
-                  {isEn ? 'Quota Deduction' : 'หักโควตา 25 วัน'}
+                  {isEn ? 'Quota Deduction' : 'หักโควตา 30 วัน'}
                 </th>
                 <th className="py-3 px-3 font-semibold">
                   {isEn ? 'Admin Note' : 'หมายเหตุแอดมิน'}
@@ -1071,7 +1269,7 @@ export function AdminView({
             <tbody className="divide-y divide-slate-100">
               {filteredLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
+                  <td colSpan={8} className="py-10 text-center text-slate-400">
                     {isEn
                       ? 'No leave history or notes recorded yet.'
                       : 'ยังไม่มีประวัติบันทึกวันหยุดหรือหมายเหตุ'}
@@ -1085,6 +1283,12 @@ export function AdminView({
                   const lTypeText = getLeaveTypeText(log.leave_type, lang);
                   const isDeducted =
                     lType.deductQuota && log.shift_code !== 'OFF';
+                  const noticeInfo = getLeaveNoticeDaysForDate(
+                    data,
+                    log.staff_id,
+                    log.work_date,
+                    effectiveTodayDate
+                  );
 
                   return (
                     <tr
@@ -1104,6 +1308,19 @@ export function AdminView({
                         className={`py-3 px-3 text-xs font-bold whitespace-nowrap ${lType.textClass}`}
                       >
                         {lTypeText.shortLabel}
+                      </td>
+                      <td className="py-3 px-3 text-xs whitespace-nowrap">
+                        {noticeInfo ? (
+                          <span className="font-heading font-bold text-emerald-700">
+                            {isEn
+                              ? `${noticeInfo.noticeDays} days notice`
+                              : `แจ้งล่วงหน้า ${noticeInfo.noticeDays} วัน`}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">
+                            {isEn ? 'Direct log' : 'แอดมินบันทึก'}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-center whitespace-nowrap font-mono-num text-xs">
                         {isDeducted ? (
